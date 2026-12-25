@@ -20,7 +20,7 @@ except Exception as e:
     MOVIEPY_AVAILABLE = False
 
 # ----------------------------------------------------------------------
-# 1. НАСТРОЙКИ И ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ
+# 1. НАСТРОЙКИ И ШРИФТЫ
 # ----------------------------------------------------------------------
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -34,8 +34,24 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 OUTPUT_DIR = os.path.join(os.getcwd(), "rendered_videos")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+# Скачивание шрифта с поддержкой Кириллического и Казахского шрифтов
+FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
+FONT_URL = "[suspicious link removed]"
+
+def ensure_unicode_font():
+    if not os.path.exists(FONT_PATH):
+        try:
+            logging.info("📥 Скачиваем шрифт DejaVuSans с поддержкой RU/KZ символов...")
+            r = requests.get(FONT_URL, timeout=15)
+            if r.status_code == 200:
+                with open(FONT_PATH, "wb") as f:
+                    f.write(r.content)
+                logging.info("✅ Шрифт успешно загружен!")
+        except Exception as e:
+            logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
+
 # ----------------------------------------------------------------------
-# 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER (ЧТОБЫ ВЕБ-СЕРВИС БЫЛ LIVE)
+# 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER
 # ----------------------------------------------------------------------
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -64,7 +80,7 @@ def run_health_check_server():
         logging.error(f"❌ Ошибка Health-check сервера: {e}")
 
 # ----------------------------------------------------------------------
-# 3. ТРЕНД-СКАНЕР (GOOGLE TRENDS + FALLBACK)
+# 3. ТРЕНД-СКАНЕР И ИИ-ГЕНЕРАТОР
 # ----------------------------------------------------------------------
 def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматизация") -> str:
     fallback_trends = [
@@ -78,15 +94,12 @@ def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматиз
         pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
         suggestions = pytrend.suggestions(keyword=niche_keyword)
         if suggestions:
-            return f"{suggestions[0].get('title', niche_keyword)} в бизнесе"
+            return f"{suggestions.get('title', niche_keyword)} в бизнесе"
     except Exception as e:
         logging.warning(f"Trend Scout Notice: {e}")
     
     return random.choice(fallback_trends)
 
-# ----------------------------------------------------------------------
-# 4. ИИ-ГЕНЕРАТОР СЦЕНАРИЕВ (GROQ QWEN)
-# ----------------------------------------------------------------------
 PROMPT_SCRIPT_GENERATOR = """
 Ты — эксперт по виральным коротким видео (Reels / Shorts / TikTok).
 На основе темы: "{TOPIC}"
@@ -138,7 +151,7 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"][0]["message"]["content"]
+            content = res.json()["choices"]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
             return json.loads(content)
     except Exception as e:
@@ -156,7 +169,7 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     }
 
 # ----------------------------------------------------------------------
-# 5. ОТКАЗОУСТОЙЧИВАЯ НЕЙРО-ОЗВУЧКА (EDGE-TTS + GTTS FALLBACK)
+# 4. НАДЕЖНАЯ ОЗВУЧКА
 # ----------------------------------------------------------------------
 async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
     voice_list = {
@@ -165,31 +178,30 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
     }
     selected_voices = voice_list.get(lang, voice_list["ru"])
     
-    # 1. Попытка озвучки через Edge-TTS со сменой голосов
     for voice in selected_voices:
         try:
             communicate = edge_tts.Communicate(text, voice)
             await communicate.save(output_audio_path)
             if os.path.exists(output_audio_path) and os.path.getsize(output_audio_path) > 0:
-                logging.info(f"✅ Озвучка сгенерирована через Edge-TTS ({voice})")
+                logging.info(f"✅ Озвучка Edge-TTS ({voice}) успешна!")
                 return
         except Exception as e:
-            logging.warning(f"⚠️ Сбой Edge-TTS ({voice}): {e}. Пробуем следующий вариант...")
+            logging.warning(f"⚠️ Сбой Edge-TTS ({voice}): {e}. Переход на запасной вариант...")
             await asyncio.sleep(1)
 
-    # 2. Резервный вариант (Google TTS), если Edge-TTS заблокирован на сервере
+    # Резервная озвучка gTTS (Google Translate TTS)
     try:
-        logging.info("🔄 Переходим на резервный диктор gTTS (Google TTS)...")
+        logging.info("🔄 Переходим на надёжный диктор gTTS (Google)...")
         gtts_lang = "ru" if lang == "ru" else "kk"
         tts = gTTS(text=text, lang=gtts_lang)
         tts.save(output_audio_path)
-        logging.info("✅ Озвучка успешно сгенерирована через gTTS!")
+        logging.info("✅ Озвучка gTTS успешно создана!")
     except Exception as e:
-        logging.error(f"❌ Критическая ошибка озвучки: {e}")
+        logging.error(f"❌ Ошибка gTTS: {e}")
         raise e
 
 # ----------------------------------------------------------------------
-# 6. МОНТАЖ 9:16 С АУДИО (MOVIEPY)
+# 5. МОНТАЖ С КИРИЛЛИЧЕСКИМ ШРИФТОМ
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
@@ -203,27 +215,32 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     bg_clip = ColorClip(size=(width, height), color=(15, 23, 42), duration=duration)
     clips = [bg_clip]
 
+    font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
+
     # Хук (0 - 4 сек)
     try:
         hook_text = script_data.get("hook", "Виральный ИИ-Инструмент")
-        hook_clip = TextClip(text=hook_text, font_size=30, color='yellow', size=(480, None), method='caption').with_position(('center', 180)).with_duration(4.0)
+        hook_clip = TextClip(text=hook_text, font=font_to_use, font_size=30, color='yellow', size=(480, None), method='caption').with_position(('center', 180)).with_duration(4.0)
         clips.append(hook_clip)
-    except Exception: pass
+    except Exception as e:
+        logging.error(f"Ошибка плашки 1: {e}")
 
     # Тезисы (4 - 9 сек)
     try:
         body_list = script_data.get("body", [])
         body_text = "\n\n".join([f"• {item}" for item in body_list])
-        body_clip = TextClip(text=body_text, font_size=24, color='white', size=(460, None), method='caption').with_position(('center', 380)).with_start(4.0).with_duration(5.0)
+        body_clip = TextClip(text=body_text, font=font_to_use, font_size=24, color='white', size=(460, None), method='caption').with_position(('center', 380)).with_start(4.0).with_duration(5.0)
         clips.append(body_clip)
-    except Exception: pass
+    except Exception as e:
+        logging.error(f"Ошибка плашки 2: {e}")
 
     # CTA (9 сек - Конец)
     try:
         cta_text = script_data.get("cta", "Напиши кодовое слово")
-        cta_clip = TextClip(text=cta_text, font_size=28, color='cyan', size=(480, None), method='caption').with_position(('center', 550)).with_start(9.0).with_duration(duration - 9.0)
+        cta_clip = TextClip(text=cta_text, font=font_to_use, font_size=28, color='cyan', size=(480, None), method='caption').with_position(('center', 550)).with_start(9.0).with_duration(duration - 9.0)
         clips.append(cta_clip)
-    except Exception: pass
+    except Exception as e:
+        logging.error(f"Ошибка плашки 3: {e}")
 
     final_video = CompositeVideoClip(clips).with_audio(audio_clip)
     final_video.write_videofile(output_video_path, fps=24, codec="libx264", audio_codec="aac", logger=None)
@@ -232,23 +249,21 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     return output_video_path
 
 # ----------------------------------------------------------------------
-# 7. АВТО-ОТПРАВКА ГОТОВОГО ВИДЕО В TELEGRAM
+# 6. ОТПРАВКА В TELEGRAM
 # ----------------------------------------------------------------------
 def send_video_to_telegram(video_path: str, post_text: str):
     if not BOT_TOKEN or not ADMIN_CHAT_ID:
-        logging.warning("⚠️ BOT_TOKEN или ADMIN_CHAT_ID не заданы. Пропуск отправки в Telegram.")
+        logging.warning("⚠️ BOT_TOKEN или ADMIN_CHAT_ID не заданы.")
         return
 
     digits = re.findall(r'\d+', str(ADMIN_CHAT_ID))
-    if not digits:
-        logging.error("❌ Неверный ADMIN_CHAT_ID")
-        return
+    if not digits: return
     chat_id = int(digits[0])
 
     url_video = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
     
     try:
-        logging.info(f"📤 Отправляем готовое видео администратору в Telegram ({chat_id})...")
+        logging.info(f"📤 Отправляем готовое видео в Telegram ({chat_id})...")
         with open(video_path, 'rb') as vf:
             files = {'video': vf}
             payload = {'chat_id': chat_id}
@@ -258,22 +273,23 @@ def send_video_to_telegram(video_path: str, post_text: str):
                 
             res = requests.post(url_video, data=payload, files=files, timeout=120)
             if res.status_code == 200:
-                logging.info("🚀 Видео успешно доставлено в Telegram!")
+                logging.info("🚀 Видео успешно доставлено!")
             else:
-                logging.error(f"❌ Ошибка отправки видео в Telegram: {res.status_code} {res.text}")
+                logging.error(f"❌ Ошибка отправки: {res.status_code} {res.text}")
                 
         if len(post_text) > 1000:
             url_msg = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
             requests.post(url_msg, json={"chat_id": chat_id, "text": post_text}, timeout=30)
             
     except Exception as e:
-        logging.error(f"❌ Ошибка соединения при отправке в Telegram: {e}")
+        logging.error(f"❌ Ошибка сети при отправке: {e}")
 
 # ----------------------------------------------------------------------
-# 8. ПОЛНЫЙ ПАЙПЛАЙН ГЕНЕРАЦИИ
+# 7. ОСНОВНОЙ ЦИКЛ
 # ----------------------------------------------------------------------
 async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
-    logging.info(f"\n🚀 Запуск генерации видео [{lang.upper()}] | Кодовое слово: {keyword}")
+    ensure_unicode_font()
+    logging.info(f"\n🚀 Генерация роликов [{lang.upper()}] | Кодовое слово: {keyword}")
     
     script_data = generate_viral_script(keyword=keyword, lang=lang)
     file_id = f"video_{lang}_{keyword.lower()}_{random.randint(1000, 9999)}"
@@ -281,14 +297,10 @@ async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
     audio_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp3")
     video_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp4")
 
-    # 1. Нейро-озвучка
     speech_text = script_data.get("speech_text", script_data.get("hook"))
     await generate_speech_audio(speech_text, audio_path, lang=lang)
-
-    # 2. Монтаж 9:16
     render_vertical_video(script_data, audio_path, video_path)
 
-    # 3. Формирование текста поста
     target_bot = BOT2_USERNAME if keyword.upper() in ["ТЕСТ", "CUSTDEV"] else BOT1_USERNAME
     deep_link = f"https://t.me/{target_bot}?start={script_data.get('deep_link_tag')}"
     
@@ -300,30 +312,26 @@ async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
         f"🏷 ХЭШТЕГИ:\n#AIAgents #Automation #{keyword} #NeuroBiz #Startups"
     )
 
-    # 4. Доставка ролика в Telegram
     send_video_to_telegram(video_path, post_content)
 
-# ----------------------------------------------------------------------
-# 9. РАСПИСАНИЕ И ГЛАВНЫЙ ЦИКЛ
-# ----------------------------------------------------------------------
 async def scheduled_loop():
     while True:
         try:
-            logging.info("🎬 Запуск регулярного цикла генерации контента...")
+            logging.info("🎬 Запуск автовыпуска контента...")
             await run_factory_pipeline(keyword="АНАЛИЗ", lang="ru")
             await asyncio.sleep(5)
             await run_factory_pipeline(keyword="КАЛЬКУЛЯТОР", lang="kz")
-            logging.info("🎉 Регулярный цикл завершён!")
+            logging.info("🎉 Выпуск завершен!")
         except Exception as e:
-            logging.error(f"❌ Ошибка в цикле генерации: {e}")
+            logging.error(f"❌ Ошибка цикла: {e}")
             
         interval_hours = 12
-        logging.info(f"💤 Пауза перед следующим автозапуском ({interval_hours} часов)...")
+        logging.info(f"💤 Ожидание перед следующим запуском ({interval_hours} ч)...")
         await asyncio.sleep(interval_hours * 3600)
 
 async def main():
     logging.basicConfig(level=logging.INFO)
-    logging.info("🚀 Авто-Фабрика видеороликов v2.0 запущена!")
+    logging.info("🚀 Авто-Фабрика видеороликов v2.0 заложена!")
     await scheduled_loop()
 
 if __name__ == "__main__":
