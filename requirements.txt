@@ -1,0 +1,4 @@
+requests
+pytrends
+edge-tts
+moviepy
