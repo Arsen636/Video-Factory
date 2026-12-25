@@ -14,7 +14,7 @@ import edge_tts
 from gtts import gTTS
 
 try:
-    from moviepy import ColorClip, CompositeVideoClip, TextClip, AudioFileClip
+    from moviepy import ColorClip, CompositeVideoClip, TextClip, AudioFileClip, VideoFileClip
     MOVIEPY_AVAILABLE = True
 except Exception as e:
     MOVIEPY_AVAILABLE = False
@@ -32,9 +32,10 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 
 OUTPUT_DIR = os.path.join(os.getcwd(), "rendered_videos")
+BG_DIR = os.path.join(os.getcwd(), "backgrounds")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(BG_DIR, exist_ok=True)
 
-# Определение локального шрифта
 FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
 RAW_FONT_URL = "[suspicious link removed]"
 
@@ -47,8 +48,6 @@ def ensure_unicode_font():
                 with open(FONT_PATH, "wb") as f:
                     f.write(r.content)
                 logging.info("✅ Шрифт успешно загружен!")
-            else:
-                logging.warning(f"⚠️ Ошибка загрузки шрифта: {r.status_code}")
         except Exception as e:
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
@@ -96,7 +95,7 @@ def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматиз
         pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
         suggestions = pytrend.suggestions(keyword=niche_keyword)
         if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
-            top_item = suggestions[0]
+            top_item = suggestions[0]  # Исправлено: берём 1-й элемент списка!
             if isinstance(top_item, dict) and 'title' in top_item:
                 return f"{top_item['title']} в бизнесе"
     except Exception as e:
@@ -116,7 +115,7 @@ PROMPT_SCRIPT_GENERATOR = """
   "hook": "Цепляющий хук (первые 3 сек)",
   "body": ["Тезис 1", "Тезис 2", "Тезис 3"],
   "cta": "Призыв к действию с кодовым словом {KEYWORD}",
-  "speech_text": "Полный слитный текст для диктора на 12-15 секунд без специальных символов.",
+  "speech_text": "Полный текст для диктора без специальной разметки.",
   "keyword": "{KEYWORD}",
   "deep_link_tag": "reels_{KEYWORD_LOWER}_v2"
 }}
@@ -145,7 +144,7 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
             "hook": f"Вот как {topic.lower()} экономит $1,000 в месяц!",
             "body": ["1. Ответ клиентам 24/7", "2. Авто-квалификация лидов", "3. Синхронизация с CRM"],
             "cta": f"Напиши слово {keyword} для бесплатного разбора!",
-            "speech_text": f"Вот как {topic.lower()} экономит тысячу долларов в месяц! Ответ клиентам 24 на 7, автоматическая квалификация лидов и полная интеграция с вашей CRM. Напишите слово {keyword} в сообщения для бесплатного разбора!",
+            "speech_text": f"Вот как {topic.lower()} экономит тысячу долларов в месяц! Ответ клиентам 24 на 7, автоматическая квалификация лидо́в и полная интеграция с вашей CRM. Напишите слово {keyword} в сообщения для бесплатного разбора!",
             "keyword": keyword,
             "deep_link_tag": f"reels_{keyword.lower()}_v2"
         }
@@ -169,9 +168,13 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"]["message"]["content"]
+            content = res.json()["choices"][0]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
-            return json.loads(content)
+            data = json.loads(content)
+            # Фикс ударения для слова "лидов"
+            if "speech_text" in data:
+                data["speech_text"] = data["speech_text"].replace("лидов", "лидо́в")
+            return data
     except Exception as e:
         logging.error(f"Ошибка генерации сценария: {e}")
 
@@ -209,7 +212,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         raise e
 
 # ----------------------------------------------------------------------
-# 5. ВИРАЛЬНЫЙ СТИЛИЗОВАННЫЙ МОНТАЖ (REELS/SHORTS STYLE)
+# 5. ДИНАМИЧЕСКИЙ ТОЧНЫЙ МОНТАЖ (540x960 ЦЕНТРИРОВАНИЕ)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
@@ -218,31 +221,45 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
 
     width, height = 540, 960
     audio_clip = AudioFileClip(audio_file)
-    duration = audio_clip.duration + 0.5
+    total_dur = audio_clip.duration + 0.3
 
-    # Динамический тёмно-синий фон
-    bg_clip = ColorClip(size=(width, height), color=(15, 23, 42), duration=duration)
+    # Динамический расчёт таймингов кадров в зависимости от длины аудио!
+    dur_hook = round(total_dur * 0.30, 2)   # 30% времени на Хук
+    dur_body = round(total_dur * 0.50, 2)   # 50% времени на Тезисы
+    dur_cta  = round(total_dur - dur_hook - dur_body, 2) # Остаток на CTA
+
+    # Подгрузка видео-фона из папки backgrounds (если файлы есть)
+    bg_files = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
+    if bg_files:
+        try:
+            raw_bg = VideoFileClip(random.choice(bg_files)).without_audio()
+            bg_clip = raw_bg.loop(duration=total_dur).resized(height=height).cropped(x_center=raw_bg.w/2, width=width)
+        except Exception:
+            bg_clip = ColorClip(size=(width, height), color=(15, 23, 42), duration=total_dur)
+    else:
+        bg_clip = ColorClip(size=(width, height), color=(15, 23, 42), duration=total_dur)
+
     clips = [bg_clip]
-
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ХУК (0 - 4 сек): Желтая плашка + Черный жирный текст
+    # 1. ХУК (Желтая плашка + Центрированный текст)
     try:
         hook_text = script_data.get("hook", "Виральный ИИ-Инструмент")
         hook_clip = TextClip(
             text=f" {hook_text} ", 
             font=font_to_use, 
-            font_size=28, 
+            font_size=26, 
             color='black', 
             bg_color='yellow', 
             size=(480, None), 
-            method='caption'
-        ).with_position(('center', 160)).with_duration(4.0)
+            method='caption',
+            align='center'
+        ).with_position(('center', 180)).with_duration(dur_hook)
         clips.append(hook_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ТЕЗИСЫ (4 - 9 сек): Белый текст на тёмно-серой плашке
+    # 2. ТЕЗИСЫ (Темно-синяя плашка + Центрированный текст)
     try:
         body_list = script_data.get("body", [])
         body_text = "\n\n".join([f"• {item}" for item in body_list])
@@ -253,13 +270,14 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             color='white', 
             bg_color=(30, 41, 59), 
             size=(460, None), 
-            method='caption'
-        ).with_position(('center', 380)).with_start(4.0).with_duration(5.0)
+            method='caption',
+            align='center'
+        ).with_position(('center', 360)).with_start(dur_hook).with_duration(dur_body)
         clips.append(body_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 2: {e}")
 
-    # 3. CTA (9 сек - Конец): Неоново-бирюзовая плашка + Черный текст
+    # 3. CTA (Бирюзовая плашка + Центрированный текст)
     try:
         cta_text = script_data.get("cta", "Напиши кодовое слово")
         cta_clip = TextClip(
@@ -269,15 +287,16 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             color='black', 
             bg_color='cyan', 
             size=(480, None), 
-            method='caption'
-        ).with_position(('center', 620)).with_start(9.0).with_duration(duration - 9.0)
+            method='caption',
+            align='center'
+        ).with_position(('center', 600)).with_start(dur_hook + dur_body).with_duration(dur_cta)
         clips.append(cta_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 3: {e}")
 
-    # 4. АНИМИРОВАННЫЙ ПРОГРЕСС-БАР УДЕРЖАНИЯ ВНИМАНИЯ
+    # 4. Прогресс-бар удержания внимания
     try:
-        progress_bar = ColorClip(size=(width, 8), color=(56, 189, 248), duration=duration).with_position(('left', 'bottom'))
+        progress_bar = ColorClip(size=(width, 8), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
     except Exception: pass
 
@@ -296,9 +315,7 @@ def send_video_to_telegram(video_path: str, post_text: str):
         return
 
     digits_list = re.findall(r'\d+', str(ADMIN_CHAT_ID))
-    if not digits_list: 
-        logging.error("❌ ADMIN_CHAT_ID не содержит цифр!")
-        return
+    if not digits_list: return
     
     chat_id = int("".join(digits_list))
     url_video = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
@@ -326,11 +343,11 @@ def send_video_to_telegram(video_path: str, post_text: str):
         logging.error(f"❌ Ошибка сети при отправке в Telegram: {e}")
 
 # ----------------------------------------------------------------------
-# 7. ОСНОВНОЙ ЦИКЛ
+# 7. РАСПИСАНИЕ (РАЗДЕЛЬНЫЙ ВЫПУСК RU И KZ)
 # ----------------------------------------------------------------------
 async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
     ensure_unicode_font()
-    logging.info(f"\n🚀 Генерация роликов [{lang.upper()}] | Кодовое слово: {keyword}")
+    logging.info(f"\n🚀 Генерация ролика [{lang.upper()}] | Кодовое слово: {keyword}")
     
     script_data = generate_viral_script(keyword=keyword, lang=lang)
     file_id = f"video_{lang}_{keyword.lower()}_{random.randint(1000, 9999)}"
@@ -356,18 +373,23 @@ async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
     send_video_to_telegram(video_path, post_content)
 
 async def scheduled_loop():
+    toggle = True
     while True:
         try:
-            logging.info("🎬 Запуск автовыпуска контента...")
-            await run_factory_pipeline(keyword="АНАЛИЗ", lang="ru")
-            await asyncio.sleep(5)
-            await run_factory_pipeline(keyword="КАЛЬКУЛЯТОР", lang="kz")
+            if toggle:
+                logging.info("🎬 Запуск выпуска ролика на РУССКОМ языке...")
+                await run_factory_pipeline(keyword="АНАЛИЗ", lang="ru")
+            else:
+                logging.info("🎬 Запуск выпуска ролика на КАЗАХСКОМ языке...")
+                await run_factory_pipeline(keyword="КАЛЬКУЛЯТОР", lang="kz")
+            
+            toggle = not toggle
             logging.info("🎉 Выпуск завершен!")
         except Exception as e:
             logging.error(f"❌ Ошибка цикла: {e}")
             
-        interval_hours = 12
-        logging.info(f"💤 Ожидание перед следующим запуском ({interval_hours} ч)...")
+        interval_hours = 6  # Раз в 6 часов выкладывается следующий ролик (чередование RU / KZ)
+        logging.info(f"💤 Пауза до следующего автовыпуска ({interval_hours} ч)...")
         await asyncio.sleep(interval_hours * 3600)
 
 async def main():
