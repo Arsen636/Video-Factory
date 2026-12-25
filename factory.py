@@ -34,7 +34,7 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 OUTPUT_DIR = os.path.join(os.getcwd(), "rendered_videos")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Скачивание шрифта с поддержкой Кириллического и Казахского шрифтов
+# Прямая надёжная ссылка на шрифт DejaVuSans (поддерживает 100% RU и KZ букв)
 FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
 FONT_URL = "[suspicious link removed]"
 
@@ -42,11 +42,13 @@ def ensure_unicode_font():
     if not os.path.exists(FONT_PATH):
         try:
             logging.info("📥 Скачиваем шрифт DejaVuSans с поддержкой RU/KZ символов...")
-            r = requests.get(FONT_URL, timeout=15)
+            r = requests.get(FONT_URL, timeout=20)
             if r.status_code == 200:
                 with open(FONT_PATH, "wb") as f:
                     f.write(r.content)
-                logging.info("✅ Шрифт успешно загружен!")
+                logging.info("✅ Шрифт успешно загружен и сохранен!")
+            else:
+                logging.warning(f"⚠️ Ошибка загрузки шрифта: статус {r.status_code}")
         except Exception as e:
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
@@ -93,8 +95,10 @@ def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматиз
         from pytrends.request import TrendReq
         pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
         suggestions = pytrend.suggestions(keyword=niche_keyword)
-        if suggestions:
-            return f"{suggestions.get('title', niche_keyword)} в бизнесе"
+        if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
+            top_item = suggestions[0]
+            if isinstance(top_item, dict) and 'title' in top_item:
+                return f"{top_item['title']} в бизнесе"
     except Exception as e:
         logging.warning(f"Trend Scout Notice: {e}")
     
@@ -123,8 +127,20 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     clean_key = GROQ_API_KEY.strip()
     lang_name = "РУССКИЙ" if lang == "ru" else "КАЗАХСКИЙ"
 
-    if not clean_key:
-        return {
+    # Языково-зависимый резервный сценарий (Fallback)
+    if lang == "kz":
+        fallback_script = {
+            "trend_topic": topic,
+            "title": "ИИ-Автоматтандыру 2026",
+            "hook": f"Бизнесте {topic.lower()} қалай қолдануға болады!",
+            "body": ["1. Клиенттерге 24/7 жауап беру", "2. Авто-квалификациялау", "3. CRM-мен интеграция"],
+            "cta": f"Тегін талдау үшін {keyword} сөзін жазыңыз!",
+            "speech_text": f"2026 жылдың басты тренді бизнесті автоматтандыру және уақытты үнемдеу! Толық ақпарат пен тегін тест алу үшін қазір хабарламаға {keyword} сөзін жазыңыз!",
+            "keyword": keyword,
+            "deep_link_tag": f"reels_{keyword.lower()}_v2"
+        }
+    else:
+        fallback_script = {
             "trend_topic": topic,
             "title": "ИИ-Автоматизация 2026",
             "hook": f"Вот как {topic.lower()} экономит $1,000 в месяц!",
@@ -134,6 +150,9 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
             "keyword": keyword,
             "deep_link_tag": f"reels_{keyword.lower()}_v2"
         }
+
+    if not clean_key:
+        return fallback_script
 
     prompt = PROMPT_SCRIPT_GENERATOR.format(
         TOPIC=topic, 
@@ -151,22 +170,13 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"]["message"]["content"]
+            content = res.json()["choices"][0]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
             return json.loads(content)
     except Exception as e:
         logging.error(f"Ошибка генерации сценария: {e}")
 
-    return {
-        "trend_topic": topic,
-        "title": topic,
-        "hook": f"Главный тренд: {topic}!",
-        "body": ["1. Сканирование рынка", "2. Экономия 95% времени", "3. Бесплатный тест"],
-        "cta": f"Напиши слово {keyword} в сообщения!",
-        "speech_text": f"Главный тренд 2026 года: {topic}! Сканирование рынка, экономия времени и бесплатный тест. Напишите слово {keyword} в сообщения прямо сейчас!",
-        "keyword": keyword,
-        "deep_link_tag": f"reels_{keyword.lower()}_v2"
-    }
+    return fallback_script
 
 # ----------------------------------------------------------------------
 # 4. НАДЕЖНАЯ ОЗВУЧКА
@@ -189,7 +199,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
             logging.warning(f"⚠️ Сбой Edge-TTS ({voice}): {e}. Переход на запасной вариант...")
             await asyncio.sleep(1)
 
-    # Резервная озвучка gTTS (Google Translate TTS)
+    # Резервная озвучка gTTS
     try:
         logging.info("🔄 Переходим на надёжный диктор gTTS (Google)...")
         gtts_lang = "ru" if lang == "ru" else "kk"
@@ -258,7 +268,7 @@ def send_video_to_telegram(video_path: str, post_text: str):
 
     digits = re.findall(r'\d+', str(ADMIN_CHAT_ID))
     if not digits: return
-    chat_id = int(digits[0])
+    chat_id = int(digits)
 
     url_video = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
     
@@ -331,7 +341,7 @@ async def scheduled_loop():
 
 async def main():
     logging.basicConfig(level=logging.INFO)
-    logging.info("🚀 Авто-Фабрика видеороликов v2.0 заложена!")
+    logging.info("🚀 Авто-Фабрика видеороликов v2.0 запущена!")
     await scheduled_loop()
 
 if __name__ == "__main__":
