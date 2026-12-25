@@ -6,10 +6,11 @@ import requests
 import random
 import time
 import re
+import textwrap
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
-# Нейро-озвучка Edge-TTS и резервный gTTS
+# Озвучка Edge-TTS и резервный gTTS
 import edge_tts
 from gtts import gTTS
 
@@ -39,10 +40,6 @@ os.makedirs(BG_DIR, exist_ok=True)
 FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
 RAW_FONT_URL = "[suspicious link removed]"
 
-# Ссылка на бесплатный абстрактный вертикальный 9:16 видео-футаж (Fallback)
-DEFAULT_BG_URL = "[suspicious link removed]"
-DEFAULT_BG_PATH = os.path.join(BG_DIR, "default_bg.mp4")
-
 def ensure_unicode_font():
     if not os.path.exists(FONT_PATH):
         try:
@@ -55,23 +52,14 @@ def ensure_unicode_font():
         except Exception as e:
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
-def ensure_background_video():
-    """Автоматически скачивает качественный 9:16 видеофон, если папка пуста"""
-    bg_files = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
-    if not bg_files and not os.path.exists(DEFAULT_BG_PATH):
-        try:
-            logging.info("📹 Скачиваем авто-видеофон 9:16 (Abstract Tech)...")
-            r = requests.get(DEFAULT_BG_URL, timeout=30)
-            if r.status_code == 200:
-                with open(DEFAULT_BG_PATH, "wb") as f:
-                    f.write(r.content)
-                logging.info("✅ Фоновое видео успешно загружено!")
-        except Exception as e:
-            logging.warning(f"⚠️ Ошибка скачивания фонового видео: {e}")
-
 def fix_speech_phonetics(text: str) -> str:
-    """Автоматическая расстановка правильных ударений для TTS"""
+    """Расстановка правильных ударений для корректного чтения диктором"""
     replacements = {
+        "таргете": "та́ргете",
+        "таргет": "та́ргет",
+        "смотрите": "смотри́те",
+        "нейросети": "нейросе́ти",
+        "нейросеть": "нейросе́ть",
         "лендинг": "ле́ндинг",
         "лендинга": "ле́ндинга",
         "цену": "це́ну",
@@ -85,6 +73,11 @@ def fix_speech_phonetics(text: str) -> str:
         pattern = re.compile(re.escape(word), re.IGNORECASE)
         text = pattern.sub(fixed, text)
     return text
+
+def format_caption_text(text: str, max_width: int = 22) -> str:
+    """Форматирование текста с правильным переносом строго по слова́м"""
+    lines = textwrap.wrap(text, width=max_width)
+    return "\n".join(lines)
 
 # ----------------------------------------------------------------------
 # 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER
@@ -143,14 +136,18 @@ PROMPT_SCRIPT_GENERATOR = """
 На основе темы: "{TOPIC}"
 Создай 15-секундный сценарий на языке: {LANG_NAME}.
 
+ТРЕБОВАНИЯ К CTA:
+Призыв к действию (cta) и финальная фраза диктора ОБЯЗАТЕЛЬНО должны содержать прямой призыв:
+"Переходи по ссылке на бота и напиши слово {KEYWORD}!"
+
 ВЫДАЙ СТРОГО JSON БЕЗ ЛИШНЕГО ТЕКСТА И БЕЗ МАРКДАУН-РАЗМЕТКИ:
 {{
   "trend_topic": "{TOPIC}",
   "title": "Заголовок видео",
   "hook": "Цепляющий хук (первые 3 сек)",
   "body": ["Тезис 1", "Тезис 2", "Тезис 3"],
-  "cta": "Призыв к действию с кодовым словом {KEYWORD}",
-  "speech_text": "Полный текст для диктора без специальной разметки.",
+  "cta": "Переходи по ссылке на бота и напиши слово {KEYWORD}!",
+  "speech_text": "Полный слитный текст для диктора на 12-15 секунд.",
   "keyword": "{KEYWORD}",
   "deep_link_tag": "reels_{KEYWORD_LOWER}_v2"
 }}
@@ -167,8 +164,8 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
             "title": "ИИ-Автоматтандыру 2026",
             "hook": f"Бизнесте {topic.lower()} қалай қолдануға болады!",
             "body": ["1. Клиенттерге 24/7 жауап беру", "2. Авто-квалификациялау", "3. CRM-мен интеграция"],
-            "cta": f"Тегін талдау үшін {keyword} сөзін жазыңыз!",
-            "speech_text": f"2026 жылдың басты тренді бизнесті автоматтандыру және уақытты үнемдеу! Толық ақпарат пен тегін тест алу үшін қазір хабарламаға {keyword} сөзін жазыңыз!",
+            "cta": f"Ботқа өтіп, {keyword} сөзін жазыңыз!",
+            "speech_text": f"2026 жылдың басты тренді бизнесті автоматтандыру! Толық ақпарат пен тегін тест алу үшін ботқа өтіп, {keyword} сөзін жазыңыз!",
             "keyword": keyword,
             "deep_link_tag": f"reels_{keyword.lower()}_v2"
         }
@@ -178,8 +175,8 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
             "title": "ИИ-Автоматизация 2026",
             "hook": f"Вот как {topic.lower()} экономит $1,000 в месяц!",
             "body": ["1. Ответ клиентам 24/7", "2. Авто-квалификация лидов", "3. Синхронизация с CRM"],
-            "cta": f"Напиши слово {keyword} для бесплатного разбора!",
-            "speech_text": f"Вот как {topic.lower()} экономит тысячу долларов в месяц! Ответ клиентам 24 на 7, автоматическая квалификация лидо́в и полная интеграция с вашей CRM. Напишите слово {keyword} в сообщения для бесплатного разбора!",
+            "cta": f"Переходи по ссылке на бота и напиши слово {keyword}!",
+            "speech_text": f"Вот как {topic.lower()} экономит тысячу долларов в месяц! Ответ клиентам 24 на 7 и авто-квалификация лидо́в. Переходи по ссылке на бота и напиши слово {keyword}!",
             "keyword": keyword,
             "deep_link_tag": f"reels_{keyword.lower()}_v2"
         }
@@ -203,7 +200,7 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"][0]["message"]["content"]
+            content = res.json()["choices"]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
             data = json.loads(content)
             if "speech_text" in data:
@@ -215,7 +212,7 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     return fallback_script
 
 # ----------------------------------------------------------------------
-# 4. НАДЕЖНАЯ ОЗВУЧКА
+# 4. НАДЕЖНАЯ ОЗВУЧКА С УДАРЕНИЯМИ
 # ----------------------------------------------------------------------
 async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
     voice_list = {
@@ -247,7 +244,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         raise e
 
 # ----------------------------------------------------------------------
-# 5. ИСПРАВЛЕННЫЙ МОНТАЖ (БЕЗ ОШИБКИ ALIGN)
+# 5. СТИЛЬНЫЙ МОНТАЖ 9:16 С ТОЧНЫМИ ОТСТУПАМИ (SAFE ZONE)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
@@ -275,56 +272,59 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     clips = [bg_clip]
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ХУК
+    # 1. ХУК (y = 220, Безопасная верхняя зона)
     try:
-        hook_text = script_data.get("hook", "Виральный ИИ-Инструмент")
+        hook_raw = script_data.get("hook", "Виральный ИИ-Инструмент")
+        hook_text = format_caption_text(hook_raw, max_width=20)
         hook_clip = TextClip(
-            text=f" {hook_text} ", 
+            text=hook_text, 
             font=font_to_use, 
             font_size=26, 
             color='black', 
             bg_color='yellow', 
-            size=(480, None), 
+            size=(420, None), 
             method='caption'
-        ).with_position(('center', 180)).with_duration(dur_hook)
+        ).with_position(('center', 220)).with_duration(dur_hook)
         clips.append(hook_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ТЕЗИСЫ
+    # 2. ТЕЗИСЫ (y = 410, Центр экрана)
     try:
         body_list = script_data.get("body", [])
-        body_text = "\n\n".join([f"• {item}" for item in body_list])
+        body_formatted = [format_caption_text(f"• {item}", max_width=22) for item in body_list]
+        body_text = "\n\n".join(body_formatted)
         body_clip = TextClip(
-            text=f" {body_text} ", 
+            text=body_text, 
             font=font_to_use, 
-            font_size=22, 
+            font_size=21, 
             color='white', 
             bg_color=(30, 41, 59), 
-            size=(460, None), 
+            size=(420, None), 
             method='caption'
-        ).with_position(('center', 360)).with_start(dur_hook).with_duration(dur_body)
+        ).with_position(('center', 410)).with_start(dur_hook).with_duration(dur_body)
         clips.append(body_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 2: {e}")
 
-    # 3. CTA
+    # 3. CTA (y = 580, Безопасная нижняя зона)
     try:
-        cta_text = script_data.get("cta", "Напиши кодовое слово")
+        cta_raw = script_data.get("cta", "Переходи по ссылке на бота!")
+        cta_text = format_caption_text(cta_raw, max_width=20)
         cta_clip = TextClip(
-            text=f" {cta_text} ", 
+            text=cta_text, 
             font=font_to_use, 
-            font_size=26, 
+            font_size=24, 
             color='black', 
             bg_color='cyan', 
-            size=(480, None), 
+            size=(420, None), 
             method='caption'
-        ).with_position(('center', 600)).with_start(dur_hook + dur_body).with_duration(dur_cta)
+        ).with_position(('center', 580)).with_start(dur_hook + dur_body).with_duration(dur_cta)
         clips.append(cta_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 3: {e}")
 
-    # 4. Прогресс-бар
+    # 4. Прогресс-бар удержания
     try:
         progress_bar = ColorClip(size=(width, 8), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
@@ -377,7 +377,6 @@ def send_video_to_telegram(video_path: str, post_text: str):
 # ----------------------------------------------------------------------
 async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
     ensure_unicode_font()
-    ensure_background_video()
     logging.info(f"\n🚀 Генерация ролика [{lang.upper()}] | Кодовое слово: {keyword}")
     
     script_data = generate_viral_script(keyword=keyword, lang=lang)
