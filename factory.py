@@ -16,7 +16,10 @@ import edge_tts
 from gtts import gTTS
 
 try:
-    from moviepy import ColorClip, CompositeVideoClip, TextClip, AudioFileClip, VideoFileClip
+    from moviepy import (
+        ColorClip, CompositeVideoClip, TextClip, 
+        AudioFileClip, VideoFileClip, concatenate_videoclips
+    )
     MOVIEPY_AVAILABLE = True
 except Exception as e:
     MOVIEPY_AVAILABLE = False
@@ -76,9 +79,9 @@ def fix_speech_phonetics(text: str) -> str:
     return text
 
 def format_caption_text(text: str, max_width: int = 18) -> str:
-    """Форматирование текста с правильным переносом строго по словам"""
+    """Форматирование текста с правильным переносом и защитным отступом от обрезки"""
     lines = textwrap.wrap(text, width=max_width)
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n "  # Дополнительный перевод строки защищает нижние элементы букв
 
 # ----------------------------------------------------------------------
 # 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER
@@ -110,7 +113,7 @@ def run_health_check_server():
         logging.error(f"❌ Ошибка Health-check сервера: {e}")
 
 # ----------------------------------------------------------------------
-# 3. ТРЕНД-СКАНЕР И ИИ-ГЕНЕРАТОР (ИСПРАВЛЕНА ИНДЕКСАЦИЯ)
+# 3. ТРЕНД-СКАНЕР И ИИ-ГЕНЕРАТОР (ИСПРАВЛЕНА ИНДЕКСАЦИЯ [0])
 # ----------------------------------------------------------------------
 def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматизация") -> str:
     fallback_trends = [
@@ -124,7 +127,7 @@ def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматиз
         pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
         suggestions = pytrend.suggestions(keyword=niche_keyword)
         if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
-            top_item = suggestions[0]  # Исправлено: берём 1-й элемент списка!
+            top_item = suggestions[0]  # ИСПРАВЛЕНО: берём 1-й элемент списка!
             if isinstance(top_item, dict) and 'title' in top_item:
                 return f"{top_item['title']} в бизнесе"
     except Exception as e:
@@ -245,22 +248,33 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         raise e
 
 # ----------------------------------------------------------------------
-# 5. ОПТИМИЗИРОВАННЫЙ МОНТАЖ (БЕЗОПАСНЫЙ ПО ПАМЯТИ RAM)
+# 5. МОНТАЖ С НАДЕЖНЫМ ЗАКОЛЬЦЕВАНИЕМ И ТОЧНОЙ СИНХРОНИЗАЦИЕЙ
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
         logging.error("MoviePy недоступен!")
         return ""
 
-    # Оптимизированный размер 405x720 (9:16) - идеален для экономии RAM на Render
     width, height = 405, 720
     audio_clip = AudioFileClip(audio_file)
     total_dur = audio_clip.duration + 0.3
 
-    dur_hook = round(total_dur * 0.30, 2)
-    dur_body = round(total_dur * 0.50, 2)
-    dur_cta  = round(total_dur - dur_hook - dur_body, 2)
+    # Пропорциональный расчёт длительности кадров по количеству символов
+    hook_raw = script_data.get("hook", "Виральный ИИ-Инструмент")
+    body_list = script_data.get("body", [])
+    body_raw = " ".join(body_list)
+    cta_raw = script_data.get("cta", "Переходи по ссылке на бота!")
 
+    len_h = max(len(hook_raw), 1)
+    len_b = max(len(body_raw), 1)
+    len_c = max(len(cta_raw), 1)
+    total_chars = len_h + len_b + len_c
+
+    dur_hook = max(1.5, round(total_dur * (len_h / total_chars), 2))
+    dur_body = max(2.0, round(total_dur * (len_b / total_chars), 2))
+    dur_cta  = max(1.5, round(total_dur - dur_hook - dur_body, 2))
+
+    # Закольцовывание фонового видео без метода .loop()
     bg_files = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
     raw_bg = None
     bg_clip = None
@@ -269,7 +283,9 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
         try:
             chosen_bg = random.choice(bg_files)
             raw_bg = VideoFileClip(chosen_bg).without_audio()
-            bg_clip = raw_bg.loop(duration=total_dur).resized(height=height).cropped(x_center=raw_bg.w/2, width=width)
+            repeat_count = int(total_dur / raw_bg.duration) + 2
+            looped_bg = concatenate_videoclips([raw_bg] * repeat_count)
+            bg_clip = looped_bg.subclipped(0, total_dur).resized(height=height).cropped(x_center=looped_bg.w/2, width=width)
         except Exception as e:
             logging.warning(f"⚠️ Ошибка с обработкой фона: {e}")
             bg_clip = ColorClip(size=(width, height), color=(15, 23, 42), duration=total_dur)
@@ -279,14 +295,13 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     clips = [bg_clip]
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ХУК (y = 160)
+    # 1. ХУК (Синхронизирован с диктором)
     try:
-        hook_raw = script_data.get("hook", "Виральный ИИ-Инструмент")
         hook_text = format_caption_text(hook_raw, max_width=18)
         hook_clip = TextClip(
             text=hook_text, 
             font=font_to_use, 
-            font_size=22, 
+            font_size=21, 
             color='black', 
             bg_color='yellow', 
             size=(340, None), 
@@ -296,15 +311,14 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     except Exception as e:
         logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ТЕЗИСЫ (y = 300)
+    # 2. ТЕЗИСЫ (Синхронизированы с диктором)
     try:
-        body_list = script_data.get("body", [])
         body_formatted = [format_caption_text(f"• {item}", max_width=20) for item in body_list]
         body_text = "\n\n".join(body_formatted)
         body_clip = TextClip(
             text=body_text, 
             font=font_to_use, 
-            font_size=18, 
+            font_size=17, 
             color='white', 
             bg_color=(30, 41, 59), 
             size=(340, None), 
@@ -314,14 +328,13 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     except Exception as e:
         logging.error(f"Ошибка плашки 2: {e}")
 
-    # 3. CTA (y = 480)
+    # 3. CTA (Синхронизирован с диктором)
     try:
-        cta_raw = script_data.get("cta", "Переходи по ссылке на бота!")
         cta_text = format_caption_text(cta_raw, max_width=18)
         cta_clip = TextClip(
             text=cta_text, 
             font=font_to_use, 
-            font_size=20, 
+            font_size=19, 
             color='black', 
             bg_color='cyan', 
             size=(340, None), 
@@ -331,7 +344,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     except Exception as e:
         logging.error(f"Ошибка плашки 3: {e}")
 
-    # 4. Прогресс-бар удержания
+    # 4. Прогресс-бар
     try:
         progress_bar = ColorClip(size=(width, 6), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
@@ -339,7 +352,6 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
 
     final_video = CompositeVideoClip(clips).with_audio(audio_clip)
     
-    # Экономичный рендеринг (threads=1, preset=ultrafast)
     final_video.write_videofile(
         output_video_path, 
         fps=20, 
@@ -350,7 +362,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
         logger=None
     )
     
-    # Принудительное высвобождение памяти RAM
+    # Очистка ресурсов
     try:
         audio_clip.close()
         final_video.close()
@@ -358,7 +370,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
         if bg_clip: bg_clip.close()
     except Exception: pass
     
-    gc.collect()  # Запуск сборщика мусора Python
+    gc.collect()
     return output_video_path
 
 # ----------------------------------------------------------------------
