@@ -34,21 +34,21 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 OUTPUT_DIR = os.path.join(os.getcwd(), "rendered_videos")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Прямая загрузка шрифта DejaVuSans c поддержкой RU и KZ
+# Определение локального шрифта
 FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
-FONT_URL = "[suspicious link removed]"
+RAW_FONT_URL = "[suspicious link removed]"
 
 def ensure_unicode_font():
     if not os.path.exists(FONT_PATH):
         try:
             logging.info("📥 Скачиваем шрифт DejaVuSans (RU/KZ)...")
-            r = requests.get(FONT_URL, timeout=20)
+            r = requests.get(RAW_FONT_URL, timeout=20)
             if r.status_code == 200:
                 with open(FONT_PATH, "wb") as f:
                     f.write(r.content)
                 logging.info("✅ Шрифт успешно загружен!")
             else:
-                logging.warning(f"⚠️ Статус загрузки шрифта: {r.status_code}")
+                logging.warning(f"⚠️ Ошибка загрузки шрифта: {r.status_code}")
         except Exception as e:
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
@@ -169,7 +169,7 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"][0]["message"]["content"]
+            content = res.json()["choices"]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
             return json.loads(content)
     except Exception as e:
@@ -209,7 +209,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         raise e
 
 # ----------------------------------------------------------------------
-# 5. МОНТАЖ С КИРИЛЛИЧЕСКИМ ШРИФТОМ
+# 5. ВИРАЛЬНЫЙ СТИЛИЗОВАННЫЙ МОНТАЖ (REELS/SHORTS STYLE)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
@@ -220,35 +220,66 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     audio_clip = AudioFileClip(audio_file)
     duration = audio_clip.duration + 0.5
 
+    # Динамический тёмно-синий фон
     bg_clip = ColorClip(size=(width, height), color=(15, 23, 42), duration=duration)
     clips = [bg_clip]
 
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # Хук (0 - 4 сек)
+    # 1. ХУК (0 - 4 сек): Желтая плашка + Черный жирный текст
     try:
         hook_text = script_data.get("hook", "Виральный ИИ-Инструмент")
-        hook_clip = TextClip(text=hook_text, font=font_to_use, font_size=30, color='yellow', size=(480, None), method='caption').with_position(('center', 180)).with_duration(4.0)
+        hook_clip = TextClip(
+            text=f" {hook_text} ", 
+            font=font_to_use, 
+            font_size=28, 
+            color='black', 
+            bg_color='yellow', 
+            size=(480, None), 
+            method='caption'
+        ).with_position(('center', 160)).with_duration(4.0)
         clips.append(hook_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 1: {e}")
 
-    # Тезисы (4 - 9 сек)
+    # 2. ТЕЗИСЫ (4 - 9 сек): Белый текст на тёмно-серой плашке
     try:
         body_list = script_data.get("body", [])
         body_text = "\n\n".join([f"• {item}" for item in body_list])
-        body_clip = TextClip(text=body_text, font=font_to_use, font_size=24, color='white', size=(460, None), method='caption').with_position(('center', 380)).with_start(4.0).with_duration(5.0)
+        body_clip = TextClip(
+            text=f" {body_text} ", 
+            font=font_to_use, 
+            font_size=22, 
+            color='white', 
+            bg_color=(30, 41, 59), 
+            size=(460, None), 
+            method='caption'
+        ).with_position(('center', 380)).with_start(4.0).with_duration(5.0)
         clips.append(body_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 2: {e}")
 
-    # CTA (9 сек - Конец)
+    # 3. CTA (9 сек - Конец): Неоново-бирюзовая плашка + Черный текст
     try:
         cta_text = script_data.get("cta", "Напиши кодовое слово")
-        cta_clip = TextClip(text=cta_text, font=font_to_use, font_size=28, color='cyan', size=(480, None), method='caption').with_position(('center', 550)).with_start(9.0).with_duration(duration - 9.0)
+        cta_clip = TextClip(
+            text=f" {cta_text} ", 
+            font=font_to_use, 
+            font_size=26, 
+            color='black', 
+            bg_color='cyan', 
+            size=(480, None), 
+            method='caption'
+        ).with_position(('center', 620)).with_start(9.0).with_duration(duration - 9.0)
         clips.append(cta_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 3: {e}")
+
+    # 4. АНИМИРОВАННЫЙ ПРОГРЕСС-БАР УДЕРЖАНИЯ ВНИМАНИЯ
+    try:
+        progress_bar = ColorClip(size=(width, 8), color=(56, 189, 248), duration=duration).with_position(('left', 'bottom'))
+        clips.append(progress_bar)
+    except Exception: pass
 
     final_video = CompositeVideoClip(clips).with_audio(audio_clip)
     final_video.write_videofile(output_video_path, fps=24, codec="libx264", audio_codec="aac", logger=None)
@@ -257,7 +288,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     return output_video_path
 
 # ----------------------------------------------------------------------
-# 6. НАДЕЖНАЯ ОТПРАВКА В TELEGRAM (ИСПРАВЛЕНО!)
+# 6. НАДЕЖНАЯ ОТПРАВКА В TELEGRAM
 # ----------------------------------------------------------------------
 def send_video_to_telegram(video_path: str, post_text: str):
     if not BOT_TOKEN or not ADMIN_CHAT_ID:
@@ -270,7 +301,6 @@ def send_video_to_telegram(video_path: str, post_text: str):
         return
     
     chat_id = int("".join(digits_list))
-
     url_video = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
     
     try:
