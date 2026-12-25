@@ -39,6 +39,10 @@ os.makedirs(BG_DIR, exist_ok=True)
 FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
 RAW_FONT_URL = "[suspicious link removed]"
 
+# Ссылка на бесплатный абстрактный вертикальный 9:16 видео-футаж (Fallback)
+DEFAULT_BG_URL = "[suspicious link removed]"
+DEFAULT_BG_PATH = os.path.join(BG_DIR, "default_bg.mp4")
+
 def ensure_unicode_font():
     if not os.path.exists(FONT_PATH):
         try:
@@ -50,6 +54,37 @@ def ensure_unicode_font():
                 logging.info("✅ Шрифт успешно загружен!")
         except Exception as e:
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
+
+def ensure_background_video():
+    """Автоматически скачивает качественный 9:16 видеофон, если папка пуста"""
+    bg_files = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
+    if not bg_files and not os.path.exists(DEFAULT_BG_PATH):
+        try:
+            logging.info("📹 Скачиваем авто-видеофон 9:16 (Abstract Tech)...")
+            r = requests.get(DEFAULT_BG_URL, timeout=30)
+            if r.status_code == 200:
+                with open(DEFAULT_BG_PATH, "wb") as f:
+                    f.write(r.content)
+                logging.info("✅ Фоновое видео успешно загружено!")
+        except Exception as e:
+            logging.warning(f"⚠️ Ошибка скачивания фонового видео: {e}")
+
+def fix_speech_phonetics(text: str) -> str:
+    """Автоматическая расстановка правильных ударений для TTS"""
+    replacements = {
+        "лендинг": "ле́ндинг",
+        "лендинга": "ле́ндинга",
+        "цену": "це́ну",
+        "доступ": "до́ступ",
+        "лидов": "лидо́в",
+        "лидами": "лида́ми",
+        "роботов": "ро́ботов",
+        "маркетинг": "ма́ркетинг"
+    }
+    for word, fixed in replacements.items():
+        pattern = re.compile(re.escape(word), re.IGNORECASE)
+        text = pattern.sub(fixed, text)
+    return text
 
 # ----------------------------------------------------------------------
 # 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER
@@ -95,7 +130,7 @@ def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматиз
         pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
         suggestions = pytrend.suggestions(keyword=niche_keyword)
         if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
-            top_item = suggestions[0]  # Исправлено: берём 1-й элемент списка!
+            top_item = suggestions[0]
             if isinstance(top_item, dict) and 'title' in top_item:
                 return f"{top_item['title']} в бизнесе"
     except Exception as e:
@@ -171,9 +206,8 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
             content = res.json()["choices"][0]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
             data = json.loads(content)
-            # Фикс ударения для слова "лидов"
             if "speech_text" in data:
-                data["speech_text"] = data["speech_text"].replace("лидов", "лидо́в")
+                data["speech_text"] = fix_speech_phonetics(data["speech_text"])
             return data
     except Exception as e:
         logging.error(f"Ошибка генерации сценария: {e}")
@@ -189,10 +223,11 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         "kz": ["kk-KZ-DauletNeural", "kk-KZ-AigulNeural"]
     }
     selected_voices = voice_list.get(lang, voice_list["ru"])
+    text_fixed = fix_speech_phonetics(text)
     
     for voice in selected_voices:
         try:
-            communicate = edge_tts.Communicate(text, voice)
+            communicate = edge_tts.Communicate(text_fixed, voice)
             await communicate.save(output_audio_path)
             if os.path.exists(output_audio_path) and os.path.getsize(output_audio_path) > 0:
                 logging.info(f"✅ Озвучка Edge-TTS ({voice}) успешна!")
@@ -204,7 +239,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
     try:
         logging.info("🔄 Переходим на диктор gTTS (Google)...")
         gtts_lang = "ru" if lang == "ru" else "kk"
-        tts = gTTS(text=text, lang=gtts_lang)
+        tts = gTTS(text=text_fixed, lang=gtts_lang)
         tts.save(output_audio_path)
         logging.info("✅ Озвучка gTTS успешно создана!")
     except Exception as e:
@@ -212,7 +247,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         raise e
 
 # ----------------------------------------------------------------------
-# 5. ДИНАМИЧЕСКИЙ ТОЧНЫЙ МОНТАЖ (540x960 ЦЕНТРИРОВАНИЕ)
+# 5. ИСПРАВЛЕННЫЙ МОНТАЖ (БЕЗ ОШИБКИ ALIGN)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
@@ -223,12 +258,10 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     audio_clip = AudioFileClip(audio_file)
     total_dur = audio_clip.duration + 0.3
 
-    # Динамический расчёт таймингов кадров в зависимости от длины аудио!
-    dur_hook = round(total_dur * 0.30, 2)   # 30% времени на Хук
-    dur_body = round(total_dur * 0.50, 2)   # 50% времени на Тезисы
-    dur_cta  = round(total_dur - dur_hook - dur_body, 2) # Остаток на CTA
+    dur_hook = round(total_dur * 0.30, 2)
+    dur_body = round(total_dur * 0.50, 2)
+    dur_cta  = round(total_dur - dur_hook - dur_body, 2)
 
-    # Подгрузка видео-фона из папки backgrounds (если файлы есть)
     bg_files = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
     if bg_files:
         try:
@@ -242,7 +275,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     clips = [bg_clip]
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ХУК (Желтая плашка + Центрированный текст)
+    # 1. ХУК
     try:
         hook_text = script_data.get("hook", "Виральный ИИ-Инструмент")
         hook_clip = TextClip(
@@ -252,14 +285,13 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             color='black', 
             bg_color='yellow', 
             size=(480, None), 
-            method='caption',
-            align='center'
+            method='caption'
         ).with_position(('center', 180)).with_duration(dur_hook)
         clips.append(hook_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ТЕЗИСЫ (Темно-синяя плашка + Центрированный текст)
+    # 2. ТЕЗИСЫ
     try:
         body_list = script_data.get("body", [])
         body_text = "\n\n".join([f"• {item}" for item in body_list])
@@ -270,14 +302,13 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             color='white', 
             bg_color=(30, 41, 59), 
             size=(460, None), 
-            method='caption',
-            align='center'
+            method='caption'
         ).with_position(('center', 360)).with_start(dur_hook).with_duration(dur_body)
         clips.append(body_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 2: {e}")
 
-    # 3. CTA (Бирюзовая плашка + Центрированный текст)
+    # 3. CTA
     try:
         cta_text = script_data.get("cta", "Напиши кодовое слово")
         cta_clip = TextClip(
@@ -287,14 +318,13 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             color='black', 
             bg_color='cyan', 
             size=(480, None), 
-            method='caption',
-            align='center'
+            method='caption'
         ).with_position(('center', 600)).with_start(dur_hook + dur_body).with_duration(dur_cta)
         clips.append(cta_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 3: {e}")
 
-    # 4. Прогресс-бар удержания внимания
+    # 4. Прогресс-бар
     try:
         progress_bar = ColorClip(size=(width, 8), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
@@ -347,6 +377,7 @@ def send_video_to_telegram(video_path: str, post_text: str):
 # ----------------------------------------------------------------------
 async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
     ensure_unicode_font()
+    ensure_background_video()
     logging.info(f"\n🚀 Генерация ролика [{lang.upper()}] | Кодовое слово: {keyword}")
     
     script_data = generate_viral_script(keyword=keyword, lang=lang)
@@ -388,7 +419,7 @@ async def scheduled_loop():
         except Exception as e:
             logging.error(f"❌ Ошибка цикла: {e}")
             
-        interval_hours = 6  # Раз в 6 часов выкладывается следующий ролик (чередование RU / KZ)
+        interval_hours = 6
         logging.info(f"💤 Пауза до следующего автовыпуска ({interval_hours} ч)...")
         await asyncio.sleep(interval_hours * 3600)
 
