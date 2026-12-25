@@ -78,10 +78,10 @@ def fix_speech_phonetics(text: str) -> str:
         text = pattern.sub(fixed, text)
     return text
 
-def format_caption_text(text: str, max_width: int = 18) -> str:
-    """Форматирование текста с правильным переносом и защитным отступом от обрезки"""
+def format_caption_text(text: str, max_width: int = 24) -> str:
+    """Форматирование текста с переносом по словам и защитным отступом"""
     lines = textwrap.wrap(text, width=max_width)
-    return "\n".join(lines) + "\n "  # Дополнительный перевод строки защищает нижние элементы букв
+    return "\n".join(lines) + "\n "
 
 # ----------------------------------------------------------------------
 # 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER
@@ -113,7 +113,7 @@ def run_health_check_server():
         logging.error(f"❌ Ошибка Health-check сервера: {e}")
 
 # ----------------------------------------------------------------------
-# 3. ТРЕНД-СКАНЕР И ИИ-ГЕНЕРАТОР (ИСПРАВЛЕНА ИНДЕКСАЦИЯ [0])
+# 3. ТРЕНД-СКАНЕР И ИИ-ГЕНЕРАТОР (ИСПРАВЛЕН ИНДЕКС [0])
 # ----------------------------------------------------------------------
 def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматизация") -> str:
     fallback_trends = [
@@ -127,7 +127,7 @@ def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматиз
         pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
         suggestions = pytrend.suggestions(keyword=niche_keyword)
         if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
-            top_item = suggestions[0]  # ИСПРАВЛЕНО: берём 1-й элемент списка!
+            top_item = suggestions[0]  # ИСПРАВЛЕНО: берём первый элемент списка [0]!
             if isinstance(top_item, dict) and 'title' in top_item:
                 return f"{top_item['title']} в бизнесе"
     except Exception as e:
@@ -248,18 +248,19 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         raise e
 
 # ----------------------------------------------------------------------
-# 5. МОНТАЖ С НАДЕЖНЫМ ЗАКОЛЬЦЕВАНИЕМ И ТОЧНОЙ СИНХРОНИЗАЦИЕЙ
+# 5. ПОЛНОЭКРАННЫЙ МОНТАЖ 9:16 (720x1280 HD)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str) -> str:
     if not MOVIEPY_AVAILABLE:
         logging.error("MoviePy недоступен!")
         return ""
 
-    width, height = 405, 720
+    # Стандартное полноэкранное разрешение 9:16 HD
+    width, height = 720, 1280
     audio_clip = AudioFileClip(audio_file)
     total_dur = audio_clip.duration + 0.3
 
-    # Пропорциональный расчёт длительности кадров по количеству символов
+    # Динамический расчёт времени отображения текста
     hook_raw = script_data.get("hook", "Виральный ИИ-Инструмент")
     body_list = script_data.get("body", [])
     body_raw = " ".join(body_list)
@@ -274,7 +275,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     dur_body = max(2.0, round(total_dur * (len_b / total_chars), 2))
     dur_cta  = max(1.5, round(total_dur - dur_hook - dur_body, 2))
 
-    # Закольцовывание фонового видео без метода .loop()
+    # Обработка фона под 720x1280
     bg_files = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
     raw_bg = None
     bg_clip = None
@@ -295,58 +296,58 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     clips = [bg_clip]
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ХУК (Синхронизирован с диктором)
+    # 1. ХУК (Верхняя безопасная зона)
     try:
-        hook_text = format_caption_text(hook_raw, max_width=18)
+        hook_text = format_caption_text(hook_raw, max_width=22)
         hook_clip = TextClip(
             text=hook_text, 
             font=font_to_use, 
-            font_size=21, 
+            font_size=34, 
             color='black', 
             bg_color='yellow', 
-            size=(340, None), 
+            size=(600, None), 
             method='caption'
-        ).with_position(('center', 160)).with_duration(dur_hook)
+        ).with_position(('center', 260)).with_duration(dur_hook)
         clips.append(hook_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ТЕЗИСЫ (Синхронизированы с диктором)
+    # 2. ТЕЗИСЫ (Центр экрана)
     try:
-        body_formatted = [format_caption_text(f"• {item}", max_width=20) for item in body_list]
+        body_formatted = [format_caption_text(f"• {item}", max_width=24) for item in body_list]
         body_text = "\n\n".join(body_formatted)
         body_clip = TextClip(
             text=body_text, 
             font=font_to_use, 
-            font_size=17, 
+            font_size=28, 
             color='white', 
             bg_color=(30, 41, 59), 
-            size=(340, None), 
+            size=(600, None), 
             method='caption'
-        ).with_position(('center', 300)).with_start(dur_hook).with_duration(dur_body)
+        ).with_position(('center', 500)).with_start(dur_hook).with_duration(dur_body)
         clips.append(body_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 2: {e}")
 
-    # 3. CTA (Синхронизирован с диктором)
+    # 3. CTA (Нижняя безопасная зона)
     try:
-        cta_text = format_caption_text(cta_raw, max_width=18)
+        cta_text = format_caption_text(cta_raw, max_width=22)
         cta_clip = TextClip(
             text=cta_text, 
             font=font_to_use, 
-            font_size=19, 
+            font_size=32, 
             color='black', 
             bg_color='cyan', 
-            size=(340, None), 
+            size=(600, None), 
             method='caption'
-        ).with_position(('center', 480)).with_start(dur_hook + dur_body).with_duration(dur_cta)
+        ).with_position(('center', 840)).with_start(dur_hook + dur_body).with_duration(dur_cta)
         clips.append(cta_clip)
     except Exception as e:
         logging.error(f"Ошибка плашки 3: {e}")
 
-    # 4. Прогресс-бар
+    # 4. Прогресс-бар удержания внимания
     try:
-        progress_bar = ColorClip(size=(width, 6), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
+        progress_bar = ColorClip(size=(width, 10), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
     except Exception: pass
 
@@ -362,7 +363,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
         logger=None
     )
     
-    # Очистка ресурсов
+    # Очистка памяти
     try:
         audio_clip.close()
         final_video.close()
@@ -427,7 +428,7 @@ async def run_factory_pipeline(keyword="АНАЛИЗ", lang="ru"):
     render_vertical_video(script_data, audio_path, video_path)
 
     target_bot = BOT2_USERNAME if keyword.upper() in ["ТЕСТ", "CUSTDEV"] else BOT1_USERNAME
-    deep_link = f"https://t.me/{target_bot}?start={script_data.get('deep_link_tag')}"
+    deep_link = f"[suspicious link removed]{target_bot}?start={script_data.get('deep_link_tag')}"
     
     post_content = (
         f"🎬 НОВЫЙ РОЛИК ДЛЯ СОЦСЕТЕЙ [{lang.upper()}]\n\n"
