@@ -34,21 +34,21 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 OUTPUT_DIR = os.path.join(os.getcwd(), "rendered_videos")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# Прямая надёжная ссылка на шрифт DejaVuSans (поддерживает 100% RU и KZ букв)
+# Прямая загрузка шрифта DejaVuSans c поддержкой RU и KZ
 FONT_PATH = os.path.join(os.getcwd(), "DejaVuSans-Bold.ttf")
 FONT_URL = "[suspicious link removed]"
 
 def ensure_unicode_font():
     if not os.path.exists(FONT_PATH):
         try:
-            logging.info("📥 Скачиваем шрифт DejaVuSans с поддержкой RU/KZ символов...")
+            logging.info("📥 Скачиваем шрифт DejaVuSans (RU/KZ)...")
             r = requests.get(FONT_URL, timeout=20)
             if r.status_code == 200:
                 with open(FONT_PATH, "wb") as f:
                     f.write(r.content)
-                logging.info("✅ Шрифт успешно загружен и сохранен!")
+                logging.info("✅ Шрифт успешно загружен!")
             else:
-                logging.warning(f"⚠️ Ошибка загрузки шрифта: статус {r.status_code}")
+                logging.warning(f"⚠️ Статус загрузки шрифта: {r.status_code}")
         except Exception as e:
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
@@ -109,7 +109,7 @@ PROMPT_SCRIPT_GENERATOR = """
 На основе темы: "{TOPIC}"
 Создай 15-секундный сценарий на языке: {LANG_NAME}.
 
-ВЫДАЙ СТРОГО JSON БЕЗ ЛИШНЕГО ТЕКСТА:
+ВЫДАЙ СТРОГО JSON БЕЗ ЛИШНЕГО ТЕКСТА И БЕЗ МАРКДАУН-РАЗМЕТКИ:
 {{
   "trend_topic": "{TOPIC}",
   "title": "Заголовок видео",
@@ -127,7 +127,6 @@ def generate_viral_script(keyword="АНАЛИЗ", lang="ru", custom_topic=None) 
     clean_key = GROQ_API_KEY.strip()
     lang_name = "РУССКИЙ" if lang == "ru" else "КАЗАХСКИЙ"
 
-    # Языково-зависимый резервный сценарий (Fallback)
     if lang == "kz":
         fallback_script = {
             "trend_topic": topic,
@@ -199,9 +198,8 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
             logging.warning(f"⚠️ Сбой Edge-TTS ({voice}): {e}. Переход на запасной вариант...")
             await asyncio.sleep(1)
 
-    # Резервная озвучка gTTS
     try:
-        logging.info("🔄 Переходим на надёжный диктор gTTS (Google)...")
+        logging.info("🔄 Переходим на диктор gTTS (Google)...")
         gtts_lang = "ru" if lang == "ru" else "kk"
         tts = gTTS(text=text, lang=gtts_lang)
         tts.save(output_audio_path)
@@ -259,21 +257,24 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     return output_video_path
 
 # ----------------------------------------------------------------------
-# 6. ОТПРАВКА В TELEGRAM
+# 6. НАДЕЖНАЯ ОТПРАВКА В TELEGRAM (ИСПРАВЛЕНО!)
 # ----------------------------------------------------------------------
 def send_video_to_telegram(video_path: str, post_text: str):
     if not BOT_TOKEN or not ADMIN_CHAT_ID:
         logging.warning("⚠️ BOT_TOKEN или ADMIN_CHAT_ID не заданы.")
         return
 
-    digits = re.findall(r'\d+', str(ADMIN_CHAT_ID))
-    if not digits: return
-    chat_id = int(digits)
+    digits_list = re.findall(r'\d+', str(ADMIN_CHAT_ID))
+    if not digits_list: 
+        logging.error("❌ ADMIN_CHAT_ID не содержит цифр!")
+        return
+    
+    chat_id = int("".join(digits_list))
 
     url_video = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
     
     try:
-        logging.info(f"📤 Отправляем готовое видео в Telegram ({chat_id})...")
+        logging.info(f"📤 Отправляем готовое видео в Telegram (ID: {chat_id})...")
         with open(video_path, 'rb') as vf:
             files = {'video': vf}
             payload = {'chat_id': chat_id}
@@ -283,16 +284,16 @@ def send_video_to_telegram(video_path: str, post_text: str):
                 
             res = requests.post(url_video, data=payload, files=files, timeout=120)
             if res.status_code == 200:
-                logging.info("🚀 Видео успешно доставлено!")
+                logging.info("🚀 Видео успешно доставлено в Telegram!")
             else:
-                logging.error(f"❌ Ошибка отправки: {res.status_code} {res.text}")
+                logging.error(f"❌ Ошибка отправки видео: {res.status_code} {res.text}")
                 
         if len(post_text) > 1000:
             url_msg = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
             requests.post(url_msg, json={"chat_id": chat_id, "text": post_text}, timeout=30)
             
     except Exception as e:
-        logging.error(f"❌ Ошибка сети при отправке: {e}")
+        logging.error(f"❌ Ошибка сети при отправке в Telegram: {e}")
 
 # ----------------------------------------------------------------------
 # 7. ОСНОВНОЙ ЦИКЛ
