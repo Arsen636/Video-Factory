@@ -73,18 +73,16 @@ def ensure_unicode_font():
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
 def fix_speech_phonetics(text: str) -> str:
-    """Точная фонетика терминов и символов (исправление '24/7' и 'CRM')"""
+    """Точная фонетика терминов и символов (исправление '24/7', 'CRM', 'лидов')"""
     clean_text = text.replace('\u0301', '')
     
-    # 1. Замена слэшей и английских аббревиатур
+    # Исправление числительных, слэшей и аббревиатур
     clean_text = re.sub(r'24/7', '24 на 7', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'24\s*/\s*7', '24 на 7', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'\bCRM\b', 'Цэ-Эр-Эм', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'\bцрм\b', 'Цэ-Эр-Эм', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'\bAI\b', 'Эй-Ай', clean_text, flags=re.IGNORECASE)
-    clean_text = re.sub(r'\bИИ\b', 'ИИ', clean_text)
     
-    # 2. Очистка от ошибок произношения
     replacements = {
         "лидо́в": "лидов",
         "лида́ми": "лидами",
@@ -99,8 +97,8 @@ def fix_speech_phonetics(text: str) -> str:
         
     return clean_text
 
-def format_caption_text(text: str, max_width: int = 18) -> str:
-    """Компактное форматирование с отступами по бокам"""
+def format_caption_text(text: str, max_width: int = 16) -> str:
+    """Компактное форматирование текста с переносом слов"""
     lines = textwrap.wrap(text, width=max_width)
     return "\n".join(lines) + "\n "
 
@@ -134,7 +132,7 @@ def run_health_check_server():
         logging.error(f"❌ Ошибка Health-check сервера: {e}")
 
 # ----------------------------------------------------------------------
-# 3. ПАРСЕР И СКАЧИВАНИЕ (TELEGRAM DIRECT + COBALT API + YT-DLP)
+# 3. МОДУЛЬ СКАЧИВАНИЯ (TELEGRAM DIRECT + COBALT API + YT-DLP FALLBACK)
 # ----------------------------------------------------------------------
 def download_tg_video_direct(post_url: str, output_path: str) -> bool:
     """Прямое выкачивание видео из постов Telegram (t.me/s/...)"""
@@ -173,7 +171,7 @@ def download_via_cobalt(video_url: str, output_path: str) -> bool:
             res = requests.post(api_endpoint, json=payload, headers=headers, timeout=12)
             if res.status_code == 200:
                 data = res.json()
-                download_link = data.get("url") or data.get("picker", [{}])[0].get("url")
+                download_link = data.get("url") or data.get("picker", [{}]).get("url")
                 if download_link:
                     r_file = requests.get(download_link, stream=True, timeout=60)
                     if r_file.status_code == 200:
@@ -186,7 +184,7 @@ def download_via_cobalt(video_url: str, output_path: str) -> bool:
     return False
 
 def download_viral_video_components(video_url: str) -> dict:
-    """Универсальный сканер медиа с решением ошибки форматов"""
+    """Универсальный сканер медиа-компонентов с поддержкой куки и универсальных форматов"""
     video_filename = f"viral_bg_{random.randint(1000, 9999)}.mp4"
     audio_filename = f"viral_audio_{random.randint(1000, 9999)}.mp3"
     
@@ -202,17 +200,17 @@ def download_viral_video_components(video_url: str) -> dict:
 
     result_data = {"video_path": "", "audio_path": "", "transcript": "", "title": ""}
 
-    # 1. Загрузка из Telegram
+    # 1. Попытка скачивания из Telegram
     if "t.me/" in video_url:
         if download_tg_video_direct(video_url, video_path):
             result_data["video_path"] = video_path
 
-    # 2. Загрузка через Cobalt API
+    # 2. Попытка скачивания через Cobalt API
     if not result_data["video_path"] and video_url.startswith("http"):
         if download_via_cobalt(video_url, video_path):
             result_data["video_path"] = video_path
 
-    # 3. Резервный yt-dlp с поддержкой всех видеокодеков
+    # 3. Резервный yt-dlp с гибким выбором форматов
     if not result_data["video_path"]:
         target_target = video_url
         if "youtube" in video_url or not video_url.startswith("http"):
@@ -224,8 +222,7 @@ def download_viral_video_components(video_url: str) -> dict:
         ]
         
         ydl_opts = {
-            'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-            'merge_output_format': 'mp4',
+            'format': 'bestvideo[height<=1080]+bestaudio/best/b',
             'outtmpl': video_path,
             'writesubtitles': True,
             'writeautomaticsub': True,
@@ -245,7 +242,7 @@ def download_viral_video_components(video_url: str) -> dict:
             ydl_opts['proxy'] = PROXY_URL
 
         try:
-            logging.info(f"📥 Запуск резервного yt-dlp: {target_target}...")
+            logging.info(f"📥 Запуск yt-dlp: {target_target}...")
             time.sleep(random.uniform(1.0, 2.0))
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(target_target, download=True)
@@ -278,7 +275,7 @@ def download_viral_video_components(video_url: str) -> dict:
         except Exception as e:
             logging.error(f"❌ Ошибка yt-dlp: {e}")
 
-    # 4. Извлечение оригинального аудио
+    # 4. Извлечение звуковой дорожки
     try:
         if MOVIEPY_AVAILABLE and result_data["video_path"] and os.path.exists(result_data["video_path"]):
             clip = VideoFileClip(result_data["video_path"])
@@ -289,32 +286,12 @@ def download_viral_video_components(video_url: str) -> dict:
     except Exception as e:
         logging.warning(f"⚠️ Извлечение аудио пропущено: {e}")
 
-    logging.info(f"✅ Скачивание завершено. Извлечено символов текста: {len(result_data['transcript'])}")
+    logging.info(f"✅ Извлечено символов текста: {len(result_data['transcript'])}")
     return result_data
 
 # ----------------------------------------------------------------------
-# 4. ТРЕНД-СКАНЕР И ИИ-ГЕНЕРАЦИЯ СЦЕНАРИЕВ (GROQ QWEN 3.8)
+# 4. ИИ-РЕВЕРС-ИНЖИНИРИНГ СЦЕНАРИЕВ (GROQ QWEN 3.8)
 # ----------------------------------------------------------------------
-def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматизация") -> str:
-    fallback_trends = [
-        "Как ИИ-агенты заменяют отдел продаж в 2026 году",
-        "Автоматизация клиентского сервиса через ИИ-ботов",
-        "Экономия 95% бюджета на маркетинге с помощью ИИ",
-        "Как за 2 минуты проверить спрос на стартап без кода"
-    ]
-    try:
-        from pytrends.request import TrendReq
-        pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
-        suggestions = pytrend.suggestions(keyword=niche_keyword)
-        if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
-            top_item = suggestions[0]
-            if isinstance(top_item, dict) and 'title' in top_item:
-                return f"{top_item['title']} в бизнесе"
-    except Exception as e:
-        logging.warning(f"Trend Scout Notice: {e}")
-    
-    return random.choice(fallback_trends)
-
 PROMPT_REVERSE_ENGINEER = """
 Ты — топовый вирусолог Reels, Shorts и TikTok.
 Перед тобой транскрипт и название УСПЕШНОГО ВИРАЛЬНОГО РОЛИКА:
@@ -351,7 +328,7 @@ def generate_script_from_viral_reference(viral_transcript: str, keyword="АНА�
         "trend_topic": "ИИ-Автоматизация 2026",
         "title": "Виральная ИИ-Схема 2026",
         "hook": "Вот как ИИ-агенты заменяют 90% рутины!",
-        "body": ["Авто-квалификация клиентов", "Ответы 24 на 7 без задержек", "Полная синхронизация с Цэ-Эр-Эм"],
+        "body": ["Авто-квалификация клиентов", "Ответы 24 на 7 без задержек", "Синхронизация с Цэ-Эр-Эм"],
         "cta": f"Переходи по ссылке на бота и напиши слово {keyword}!",
         "speech_text": f"Вот как ИИ-агенты заменяют 90% рутины! Ответы клиентам 24 на 7 и авто-квалификация лидов. Переходи по ссылке на бота и напиши слово {keyword}!",
         "keyword": keyword,
@@ -418,12 +395,13 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         logging.error(f"❌ Ошибка gTTS: {e}")
 
 # ----------------------------------------------------------------------
-# 6. ДИНАМИЧЕСКИЙ МОНТАЖ 9:16 (СМЕЩЕНИЕ ХУКА И ПООЧЕРЕДНЫЕ ТЕЗИСЫ)
+# 6. ОПТИМИЗИРОВАННЫЙ МОНТАЖ (540x960 9:16, 18 FPS, RAM-SAFE)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str, custom_bg_path: str = None) -> str:
     if not MOVIEPY_AVAILABLE: return ""
 
-    width, height = 720, 1280
+    # Легкое разрешение 540x960 (экономия 50%+ ОЗУ)
+    width, height = 540, 960
     audio_clip = AudioFileClip(audio_file)
     total_dur = audio_clip.duration + 0.3
 
@@ -463,58 +441,58 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     clips = [bg_clip]
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ТИКТОК-СТАЙЛ ХУК (Смещен ниже Y=340, чтобы не закрывался шапкой Telegram)
+    # 1. ТИКТОК-СТАЙЛ ХУК (Смещение Y=260, ширинa 440px)
     try:
-        hook_text = format_caption_text(hook_raw, max_width=18)
+        hook_text = format_caption_text(hook_raw, max_width=16)
         hook_clip = TextClip(
             text=hook_text, 
             font=font_to_use, 
-            font_size=34, 
+            font_size=28, 
             color='black', 
             bg_color='#FACC15', 
-            size=(520, None), # Компактная ширина
+            size=(440, None), 
             method='caption'
-        ).with_position(('center', 340)).with_duration(dur_hook)
+        ).with_position(('center', 260)).with_duration(dur_hook)
         clips.append(hook_clip)
     except Exception as e: logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ДИНАМИЧЕСКИЕ ТЕЗИСЫ (Поочередный вывод тезисов)
+    # 2. ДИНАМИЧЕСКИЕ ПООЧЕРЕДНЫЕ ТЕЗИСЫ
     try:
         if body_list:
             sub_dur = dur_body / len(body_list)
             for idx, thesis in enumerate(body_list):
                 start_t = dur_hook + (idx * sub_dur)
-                thesis_text = format_caption_text(f"🔥 {thesis}", max_width=18)
+                thesis_text = format_caption_text(f"🔥 {thesis}", max_width=16)
                 thesis_clip = TextClip(
                     text=thesis_text, 
                     font=font_to_use, 
-                    font_size=30, 
+                    font_size=24, 
                     color='white', 
                     bg_color=(15, 23, 42), 
-                    size=(520, None), 
+                    size=(440, None), 
                     method='caption'
-                ).with_position(('center', 560)).with_start(start_t).with_duration(sub_dur)
+                ).with_position(('center', 440)).with_start(start_t).with_duration(sub_dur)
                 clips.append(thesis_clip)
-    except Exception as e: logging.error(f"Ошибка динамических тезисов: {e}")
+    except Exception as e: logging.error(f"Ошибка тезисов: {e}")
 
     # 3. СВЕТЯЩИЙСЯ CTA (Неоново-голубая плашка)
     try:
-        cta_text = format_caption_text(cta_raw, max_width=18)
+        cta_text = format_caption_text(cta_raw, max_width=16)
         cta_clip = TextClip(
             text=cta_text, 
             font=font_to_use, 
-            font_size=32, 
+            font_size=26, 
             color='black', 
             bg_color='#38BDF8', 
-            size=(520, None), 
+            size=(440, None), 
             method='caption'
-        ).with_position(('center', 860)).with_start(dur_hook + dur_body).with_duration(dur_cta)
+        ).with_position(('center', 680)).with_start(dur_hook + dur_body).with_duration(dur_cta)
         clips.append(cta_clip)
     except Exception as e: logging.error(f"Ошибка плашки 3: {e}")
 
     # 4. Прогресс-бар
     try:
-        progress_bar = ColorClip(size=(width, 12), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
+        progress_bar = ColorClip(size=(width, 10), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
     except Exception: pass
 
@@ -522,7 +500,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     
     final_video.write_videofile(
         output_video_path, 
-        fps=20, 
+        fps=18, 
         codec="libx264", 
         audio_codec="aac", 
         threads=1, 
@@ -550,7 +528,7 @@ def send_video_to_telegram(video_path: str, post_text: str, override_chat_id: in
     if not target_id:
         digits_list = re.findall(r'-?\d+', str(ADMIN_CHAT_ID))
         if not digits_list: return
-        target_id = int(digits_list[0])
+        target_id = int(digits_list)
     
     tg_api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
     url_video = tg_api_base + "/sendVideo"
@@ -609,7 +587,7 @@ async def process_viral_url_pipeline(video_url: str, chat_id: int = None, keywor
     speech_text = script_data.get("speech_text", script_data.get("hook"))
     await generate_speech_audio(speech_text, audio_path, lang=lang)
     
-    # 4. Виральный монтаж
+    # 4. Легкий виральный монтаж (540x960 HD, 18 FPS)
     render_vertical_video(script_data, audio_path, video_path, custom_bg_path=bg_video_path)
 
     target_bot = BOT2_USERNAME if keyword.upper() in ["ТЕСТ", "CUSTDEV"] else BOT1_USERNAME
@@ -725,7 +703,7 @@ async def scheduled_loop():
 
 async def main():
     logging.basicConfig(level=logging.INFO)
-    logging.info("🚀 Видео-Фабрика v5.1 Fix запущена!")
+    logging.info("🚀 Видео-Фабрика v5.2 Ultra-Light RAM запущена!")
     
     asyncio.create_task(telegram_bot_listener())
     asyncio.create_task(auto_tg_channel_scout_loop())
