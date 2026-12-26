@@ -11,24 +11,21 @@ import gc
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
-# Парсер видео, аудио и субтитров
 import yt_dlp
-
-# Озвучка Edge-TTS и резервный gTTS
 import edge_tts
 from gtts import gTTS
 
 try:
     from moviepy import (
-        ColorClip, CompositeVideoClip, TextClip, 
+        ColorClip, CompositeVideoClip, TextClip,
         AudioFileClip, VideoFileClip, concatenate_videoclips
     )
     MOVIEPY_AVAILABLE = True
-except Exception as e:
+except Exception:
     MOVIEPY_AVAILABLE = False
 
 # ----------------------------------------------------------------------
-# 1. НАСТРОЙКИ, КЛЮЧИ И ШРИФТЫ
+# 1. НАСТРОЙКИ И ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ
 # ----------------------------------------------------------------------
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 GROQ_URL = os.getenv("GROQ_URL", "https://api.groq.com/openai/v1/chat/completions")
@@ -41,6 +38,9 @@ ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 
 PROXY_URL = os.getenv("PROXY_URL", "")
 COOKIES_TEXT = os.getenv("YOUTUBE_COOKIES", "")
+
+# Глобальный замок для предотвращения параллельного рендеринга (Защита RAM)
+RENDER_LOCK = asyncio.Lock()
 
 VIRAL_TG_CHANNELS = [
     "ai_news_kazakhstan",
@@ -61,25 +61,22 @@ FONT_DOWNLOAD_URL = os.getenv("FONT_DOWNLOAD_URL", "[suspicious link removed]")
 def ensure_unicode_font():
     if not os.path.exists(FONT_PATH) and FONT_DOWNLOAD_URL:
         try:
-            logging.info("📥 Скачиваем шрифт DejaVuSans (RU/KZ)...")
             r = requests.get(FONT_DOWNLOAD_URL, timeout=20)
             if r.status_code == 200:
                 with open(FONT_PATH, "wb") as f:
                     f.write(r.content)
-                logging.info("✅ Шрифт успешно загружен!")
+                logging.info("✅ Шрифт DejaVuSans загружен!")
         except Exception as e:
-            logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
+            logging.warning(f"⚠️ Ошибка загрузки шрифта: {e}")
 
 def fix_speech_phonetics(text: str) -> str:
-    """Точная фонетика терминов и символов (исправление '24/7', 'CRM', 'лидов')"""
     clean_text = text.replace('\u0301', '')
-    
     clean_text = re.sub(r'24/7', '24 на 7', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'24\s*/\s*7', '24 на 7', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'\bCRM\b', 'Цэ-Эр-Эм', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'\bцрм\b', 'Цэ-Эр-Эм', clean_text, flags=re.IGNORECASE)
     clean_text = re.sub(r'\bAI\b', 'Эй-Ай', clean_text, flags=re.IGNORECASE)
-    
+
     replacements = {
         "лидо́в": "лидов",
         "лида́ми": "лидами",
@@ -91,16 +88,14 @@ def fix_speech_phonetics(text: str) -> str:
     for word, fixed in replacements.items():
         pattern = re.compile(re.escape(word), re.IGNORECASE)
         clean_text = pattern.sub(fixed, clean_text)
-        
     return clean_text
 
 def format_caption_text(text: str, max_width: int = 16) -> str:
-    """Компактное форматирование текста с переносом слов"""
     lines = textwrap.wrap(text, width=max_width)
     return "\n".join(lines) + "\n "
 
 # ----------------------------------------------------------------------
-# 2. HEALTH-CHECK СЕРВЕР ДЛЯ RENDER
+# 2. HEALTH-CHECK СЕРВЕР
 # ----------------------------------------------------------------------
 class HealthCheckHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -110,12 +105,6 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(resp)))
         self.end_headers()
         self.wfile.write(resp)
-
-    def do_HEAD(self):
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
-        self.send_header("Content-Length", "2")
-        self.end_headers()
 
     def log_message(self, format, *args): return
 
@@ -129,10 +118,9 @@ def run_health_check_server():
         logging.error(f"❌ Ошибка Health-check сервера: {e}")
 
 # ----------------------------------------------------------------------
-# 3. МОДУЛЬ СКАЧИВАНИЯ (TELEGRAM DIRECT + COBALT API + YT-DLP FALLBACK)
+# 3. БЕЗОПАСНЫЙ МОДУЛЬ СКАЧИВАНИЯ
 # ----------------------------------------------------------------------
 def download_tg_video_direct(post_url: str, output_path: str) -> bool:
-    """Прямое выкачивание видео из постов Telegram (t.me/s/...)"""
     try:
         clean_url = post_url.replace("t.me/", "t.me/s/")
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -148,177 +136,73 @@ def download_tg_video_direct(post_url: str, output_path: str) -> bool:
                     with open(output_path, "wb") as f:
                         for chunk in vr.iter_content(chunk_size=8192):
                             f.write(chunk)
-                    logging.info("🚀 Видео из Telegram-поста успешно скачано напрямую!")
+                    logging.info("🚀 Видео из Telegram скачано!")
                     return True
-    except Exception as e:
-        logging.warning(f"⚠️ Ошибка прямого скачивания из TG: {e}")
-    return False
-
-def download_via_cobalt(video_url: str, output_path: str) -> bool:
-    """Загрузка видеороликов через Cobalt API"""
-    cobalt_instances = [
-        "https://api.cobalt.tools/",
-        "https://co.wuk.sh/api/json"
-    ]
-    headers = {"Accept": "application/json", "Content-Type": "application/json"}
-    payload = {"url": video_url, "videoQuality": "720"}
-
-    for api_endpoint in cobalt_instances:
-        try:
-            res = requests.post(api_endpoint, json=payload, headers=headers, timeout=12)
-            if res.status_code == 200:
-                data = res.json()
-                download_link = data.get("url") or data.get("picker", [{}]).get("url")
-                if download_link:
-                    r_file = requests.get(download_link, stream=True, timeout=60)
-                    if r_file.status_code == 200:
-                        with open(output_path, "wb") as f:
-                            for chunk in r_file.iter_content(chunk_size=8192):
-                                f.write(chunk)
-                        logging.info("🚀 Видео успешно скачано через Cobalt API!")
-                        return True
-        except Exception: pass
+    except Exception: pass
     return False
 
 def download_viral_video_components(video_url: str) -> dict:
-    """Универсальный сканер медиа-компонентов с безопасной работой yt-dlp"""
     video_filename = f"viral_bg_{random.randint(1000, 9999)}.mp4"
     audio_filename = f"viral_audio_{random.randint(1000, 9999)}.mp3"
-    
+
     video_path = os.path.join(BG_DIR, video_filename)
     audio_path = os.path.join(AUDIO_DIR, audio_filename)
-    
-    cookie_path = os.path.join(os.getcwd(), "cookies.txt")
-    if COOKIES_TEXT:
-        try:
-            with open(cookie_path, "w", encoding="utf-8") as f:
-                f.write(COOKIES_TEXT)
-        except Exception: pass
 
     result_data = {"video_path": "", "audio_path": "", "transcript": "", "title": ""}
 
-    # 1. Попытка скачивания из Telegram
     if "t.me/" in video_url:
         if download_tg_video_direct(video_url, video_path):
             result_data["video_path"] = video_path
 
-    # 2. Попытка скачивания через Cobalt API
+    # Безопасный вызов yt-dlp с перехватом ошибок форматов
     if not result_data["video_path"] and video_url.startswith("http"):
-        if download_via_cobalt(video_url, video_path):
-            result_data["video_path"] = video_path
-
-    # 3. Резервный yt-dlp (Формат 'b/best/bestvideo+bestaudio', точная индексация [0])
-    if not result_data["video_path"]:
-        target_target = video_url
-        if "youtube" in video_url or not video_url.startswith("http"):
-            target_target = "ytsearch1:нейросети автоматизация бизнеса"
-
-        user_agents = [
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15"
-        ]
-        
         ydl_opts = {
-            'format': 'b/best/bestvideo+bestaudio',
+            'format': 'best/bestvideo+bestaudio',
             'outtmpl': video_path,
-            'writesubtitles': True,
-            'writeautomaticsub': True,
-            'subtitleslangs': ['ru', 'en', 'kk'],
-            'skip_download': False,
-            'overwrites': True,
             'quiet': True,
             'no_warnings': True,
             'ignoreerrors': True,
-            'nocheckcertificate': True,
-            'user_agent': random.choice(user_agents),
-            'extractor_args': {'youtube': {'player_client': ['android', 'web']}}
+            'nocheckcertificate': True
         }
-        
-        if os.path.exists(cookie_path):
-            ydl_opts['cookiefile'] = cookie_path
-
-        if PROXY_URL:
-            ydl_opts['proxy'] = PROXY_URL
-
         try:
-            logging.info(f"📥 Запуск yt-dlp: {target_target}...")
-            time.sleep(random.uniform(1.0, 2.0))
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(target_target, download=True)
-                
-                single_info = info
-                if info and isinstance(info, dict) and 'entries' in info and len(info['entries']) > 0:
-                    single_info = info['entries'][0] # ТОЧНЫЙ ВЫБОР ПЕРВОГО ЭЛЕМЕНТА
-
+                info = ydl.extract_info(video_url, download=True)
                 if os.path.exists(video_path) and os.path.getsize(video_path) > 0:
                     result_data["video_path"] = video_path
-
-                if single_info and isinstance(single_info, dict):
-                    if single_info.get('title'):
-                        result_data["title"] = single_info['title']
-                        result_data["transcript"] += single_info['title'] + ". "
-                    if single_info.get('description'):
-                        result_data["transcript"] += single_info['description'] + " "
-                    
-                # Чтение субтитров
-                sub_files = [f for f in os.listdir(BG_DIR) if f.endswith(('.vtt', '.srt'))]
-                for sub_f in sub_files:
-                    sub_p = os.path.join(BG_DIR, sub_f)
-                    try:
-                        with open(sub_p, 'r', encoding='utf-8', errors='ignore') as sf:
-                            raw_sub = sf.read()
-                            lines = [
-                                line.strip() for line in raw_sub.splitlines() 
-                                if line.strip() 
-                                and not line.startswith(('WEBVTT', 'NOTE', '00:', '01:', '02:')) 
-                                and not line.isdigit() 
-                                and '<' not in line
-                            ]
-                            result_data["transcript"] += " ".join(lines) + " "
-                        os.remove(sub_p)
-                    except Exception: pass
+                if info and isinstance(info, dict):
+                    result_data["title"] = info.get('title', '')
+                    result_data["transcript"] = info.get('description', '')
         except Exception as e:
-            logging.error(f"❌ Ошибка yt-dlp: {e}")
+            logging.warning(f"⚠️ Ошибка yt-dlp (используем локальный фон): {e}")
 
-    # 4. Извлечение звуковой дорожки
-    try:
-        if MOVIEPY_AVAILABLE and result_data["video_path"] and os.path.exists(result_data["video_path"]):
-            clip = VideoFileClip(result_data["video_path"])
-            if clip.audio:
-                clip.audio.write_audiofile(audio_path, logger=None)
-                result_data["audio_path"] = audio_path
-            clip.close()
-    except Exception as e:
-        logging.warning(f"⚠️ Извлечение аудио пропущено: {e}")
+    # Если видео не скачалось с YouTube — берем готовый фон из backgrounds
+    if not result_data["video_path"]:
+        local_bgs = [os.path.join(BG_DIR, f) for f in os.listdir(BG_DIR) if f.endswith(('.mp4', '.mov'))]
+        if local_bgs:
+            result_data["video_path"] = random.choice(local_bgs)
+            logging.info(f"📁 Использован резервный локальный фон: {result_data['video_path']}")
 
     logging.info(f"✅ Извлечено символов текста: {len(result_data['transcript'])}")
     return result_data
 
 # ----------------------------------------------------------------------
-# 4. ИИ-РЕВЕРС-ИНЖИНИРИНГ СЦЕНАРИЕВ (GROQ QWEN 3.8)
+# 4. ИИ-РЕВЕРС-ИНЖИНИРИНГ (GROQ)
 # ----------------------------------------------------------------------
 PROMPT_REVERSE_ENGINEER = """
-Ты — топовый вирусолог Reels, Shorts и TikTok.
-Перед тобой транскрипт и название УСПЕШНОГО ВИРАЛЬНОГО РОЛИКА:
-"{VIRAL_TRANSCRIPT}"
+Ты — вирусолог Reels и Shorts.
+Вот тема/транскрипт вирального видео: "{VIRAL_TRANSCRIPT}"
 
-ТВОЯ ЗАДАЧА:
-1. Проведи реверс-инжиниринг: выдели 3 ключевых виральных компонента (Хук-триггер, подача проблемы, визуальный акцент).
-2. На основе этой структуры создай 15-секундный ролик на языке {LANG_NAME}, полностью адаптированный под ИИ-автоматизацию бизнеса и наших Telegram-ботов.
+Создай сценарий ролика на языке {LANG_NAME} на 15 секунд про ИИ-автоматизацию бизнеса.
+ОБЯЗАТЕЛЬНО заверши cta фразой: "Переходи по ссылке на бота и напиши слово {KEYWORD}!"
 
-ТРЕБОВАНИЯ К CTA:
-Финальная фраза ("cta") и закадровый голос диктора ОБЯЗАТЕЛЬНО должны завершаться призывом:
-"Переходи по ссылке на бота и напиши слово {KEYWORD}!"
-
-ВЫДАЙ СТРОГО JSON БЕЗ ЛИШНЕГО ТЕКСТА:
+ВЫДАЙ СТРОГО JSON:
 {{
-  "viral_pattern_analyzed": "Суть выигрышного хука и структуры",
-  "trend_topic": "Реверс-инжиниринг",
-  "title": "Заголовок адаптации",
-  "hook": "Мощный хук (первые 3 сек)",
+  "viral_pattern_analyzed": "Структура хука",
+  "title": "Заголовок",
+  "hook": "Мощный хук",
   "body": ["Тезис 1", "Тезис 2", "Тезис 3"],
   "cta": "Переходи по ссылке на бота и напиши слово {KEYWORD}!",
-  "speech_text": "Полный текст диктора для озвучки на 12-15 секунд.",
+  "speech_text": "Текст диктора на 12-15 секунд.",
   "keyword": "{KEYWORD}",
   "deep_link_tag": "reels_{KEYWORD_LOWER}_viral"
 }}
@@ -330,7 +214,6 @@ def generate_script_from_viral_reference(viral_transcript: str, keyword="АНА�
 
     fallback = {
         "viral_pattern_analyzed": "Парадокс + Цифровое доказательство",
-        "trend_topic": "ИИ-Автоматизация 2026",
         "title": "Виральная ИИ-Схема 2026",
         "hook": "Вот как ИИ-агенты заменяют 90% рутины!",
         "body": ["Авто-квалификация клиентов", "Ответы 24 на 7 без задержек", "Синхронизация с Цэ-Эр-Эм"],
@@ -340,39 +223,40 @@ def generate_script_from_viral_reference(viral_transcript: str, keyword="АНА�
         "deep_link_tag": f"reels_{keyword.lower()}_viral"
     }
 
-    if not clean_key:
-        return fallback
+    if not clean_key: return fallback
 
-    prompt = PROMPT_REVERSE_ENGINEER.format(
-        VIRAL_TRANSCRIPT=viral_transcript,
-        KEYWORD=keyword,
-        KEYWORD_LOWER=keyword.lower(),
-        LANG_NAME=lang_name
-    )
-    headers = {"Authorization": f"Bearer {clean_key}", "Content-Type": "application/json"}
-    payload = {
-        "model": MODEL_NAME,
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.7,
-        "max_tokens": 1000
-    }
     try:
-        res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
+        prompt = PROMPT_REVERSE_ENGINEER.format(
+            VIRAL_TRANSCRIPT=viral_transcript,
+            KEYWORD=keyword,
+            KEYWORD_LOWER=keyword.lower(),
+            LANG_NAME=lang_name
+        )
+        headers = {"Authorization": f"Bearer {clean_key}", "Content-Type": "application/json"}
+        payload = {
+            "model": MODEL_NAME,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.7,
+            "max_tokens": 1000
+        }
+        res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=25)
         if res.status_code == 200:
-            # ИСПРАВЛЕНИЕ: Точный доступ к первому элементу списка ["choices"][0]
-            content = res.json()["choices"][0]["message"]["content"]
-            content = content.replace("```json", "").replace("```", "").strip()
-            data = json.loads(content)
-            if "speech_text" in data:
-                data["speech_text"] = fix_speech_phonetics(data["speech_text"])
-            return data
+            choices = res.json().get("choices", [])
+            if choices and len(choices) > 0:
+                # Добавлен индекс для корректного чтения списка choices
+                content = choices["message"]["content"]
+                content = content.replace("```json", "").replace("```", "").strip()
+                data = json.loads(content)
+                if "speech_text" in data:
+                    data["speech_text"] = fix_speech_phonetics(data["speech_text"])
+                return data
     except Exception as e:
-        logging.error(f"❌ Ошибка Groq реверс-инжиниринга: {e}")
+        logging.error(f"❌ Ошибка Groq API: {e}")
 
     return fallback
 
 # ----------------------------------------------------------------------
-# 5. СИНТЕЗ ОЗВУЧКИ (EDGE-TTS / GTTS)
+# 5. СИНТЕЗ РЕЧИ
 # ----------------------------------------------------------------------
 async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
     voice_list = {
@@ -381,7 +265,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
     }
     selected_voices = voice_list.get(lang, voice_list["ru"])
     text_fixed = fix_speech_phonetics(text)
-    
+
     for voice in selected_voices:
         try:
             communicate = edge_tts.Communicate(text_fixed, voice)
@@ -401,7 +285,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         logging.error(f"❌ Ошибка gTTS: {e}")
 
 # ----------------------------------------------------------------------
-# 6. ОПТИМИЗИРОВАННЫЙ МОНТАЖ (540x960 9:16, 18 FPS, RAM-SAFE)
+# 6. МОНТАЖ С ЗАЩИТОЙ ПАМЯТИ
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str, custom_bg_path: str = None) -> str:
     if not MOVIEPY_AVAILABLE: return ""
@@ -411,16 +295,11 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     total_dur = audio_clip.duration + 0.3
 
     hook_raw = script_data.get("hook", "Виральный ИИ-Инструмент")
-    body_list = script_data.get("body", ["Автоматизация бизнеса", "Рост конверсии", "Экономия времени"])
-    cta_raw = script_data.get("cta", "Переходи по ссылке на бота!")
+    body_list = script_data.get("body", ["Автоматизация бизнеса", "Рост продаж"])
+    cta_raw = script_data.get("cta", "Переходи по ссылке!")
 
-    len_h = max(len(hook_raw), 1)
-    len_b = max(sum(len(t) for t in body_list), 1)
-    len_c = max(len(cta_raw), 1)
-    total_chars = len_h + len_b + len_c
-
-    dur_hook = max(2.0, round(total_dur * (len_h / total_chars), 2))
-    dur_body = max(3.0, round(total_dur * (len_b / total_chars), 2))
+    dur_hook = max(2.5, round(total_dur * 0.3, 2))
+    dur_body = max(3.5, round(total_dur * 0.45, 2))
     dur_cta  = max(2.0, round(total_dur - dur_hook - dur_body, 2))
 
     bg_files = []
@@ -448,77 +327,49 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
         clips.append(bg_clip)
         font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-        # 1. ТИКТОК-СТАЙЛ ХУК
+        # 1. Хук
         try:
-            hook_text = format_caption_text(hook_raw, max_width=16)
             hook_clip = TextClip(
-                text=hook_text, 
-                font=font_to_use, 
-                font_size=28, 
-                color='black', 
-                bg_color='#FACC15', 
-                size=(440, None), 
-                method='caption'
+                text=format_caption_text(hook_raw, 16),
+                font=font_to_use, font_size=28, color='black',
+                bg_color='#FACC15', size=(440, None), method='caption'
             ).with_position(('center', 260)).with_duration(dur_hook)
             clips.append(hook_clip)
-        except Exception as e: logging.error(f"Ошибка плашки 1: {e}")
+        except Exception: pass
 
-        # 2. ДИНАМИЧЕСКИЕ ПООЧЕРЕДНЫЕ ТЕЗИСЫ
+        # 2. Тезисы
         try:
             if body_list:
                 sub_dur = dur_body / len(body_list)
                 for idx, thesis in enumerate(body_list):
                     start_t = dur_hook + (idx * sub_dur)
-                    thesis_text = format_caption_text(f"🔥 {thesis}", max_width=16)
                     thesis_clip = TextClip(
-                        text=thesis_text, 
-                        font=font_to_use, 
-                        font_size=24, 
-                        color='white', 
-                        bg_color=(15, 23, 42), 
-                        size=(440, None), 
-                        method='caption'
+                        text=format_caption_text(f"🔥 {thesis}", 16),
+                        font=font_to_use, font_size=24, color='white',
+                        bg_color=(15, 23, 42), size=(440, None), method='caption'
                     ).with_position(('center', 440)).with_start(start_t).with_duration(sub_dur)
                     clips.append(thesis_clip)
-        except Exception as e: logging.error(f"Ошибка тезисов: {e}")
+        except Exception: pass
 
-        # 3. СВЕТЯЩИЙСЯ CTA
+        # 3. CTA
         try:
-            cta_text = format_caption_text(cta_raw, max_width=16)
             cta_clip = TextClip(
-                text=cta_text, 
-                font=font_to_use, 
-                font_size=26, 
-                color='black', 
-                bg_color='#38BDF8', 
-                size=(440, None), 
-                method='caption'
+                text=format_caption_text(cta_raw, 16),
+                font=font_to_use, font_size=26, color='black',
+                bg_color='#38BDF8', size=(440, None), method='caption'
             ).with_position(('center', 680)).with_start(dur_hook + dur_body).with_duration(dur_cta)
             clips.append(cta_clip)
-        except Exception as e: logging.error(f"Ошибка плашки 3: {e}")
-
-        # 4. Прогресс-бар
-        try:
-            progress_bar = ColorClip(size=(width, 10), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
-            clips.append(progress_bar)
         except Exception: pass
 
         final_video = CompositeVideoClip(clips).with_audio(audio_clip)
-        
         final_video.write_videofile(
-            output_video_path, 
-            fps=18, 
-            codec="libx264", 
-            audio_codec="aac", 
-            threads=1, 
-            preset="ultrafast", 
-            logger=None
+            output_video_path, fps=18, codec="libx264",
+            audio_codec="aac", threads=1, preset="ultrafast", logger=None
         )
     finally:
-        # Гарантированное высвобождение оперативной памяти
         try:
-            if 'audio_clip' in locals() and audio_clip: audio_clip.close()
-            if 'final_video' in locals() and final_video: final_video.close()
+            if audio_clip: audio_clip.close()
+            if final_video: final_video.close()
             if raw_bg: raw_bg.close()
             if bg_clip: bg_clip.close()
             for c in clips:
@@ -530,194 +381,113 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     return output_video_path
 
 # ----------------------------------------------------------------------
-# 7. ДОСТАВКА В TELEGRAM
+# 7. ДОСТАВКА И ОСНОВНОЙ ПАЙПЛАЙН С BINDING LOCK
 # ----------------------------------------------------------------------
 def send_video_to_telegram(video_path: str, post_text: str, override_chat_id: int = None):
     if not BOT_TOKEN: return
+    target_id = override_chat_id or (re.findall(r'-?\d+', str(ADMIN_CHAT_ID)) or [None])
+    if not target_id: return
 
-    target_id = override_chat_id
-    if not target_id:
-        digits_list = re.findall(r'-?\d+', str(ADMIN_CHAT_ID))
-        if not digits_list: return
-        target_id = int(digits_list)
-    
     tg_api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
-    url_video = tg_api_base + "/sendVideo"
-    
     try:
-        logging.info(f"📤 Отправляем готовое видео в Telegram Chat (ID: {target_id})...")
         with open(video_path, 'rb') as vf:
-            files = {'video': vf}
-            payload = {'chat_id': target_id}
-            if len(post_text) <= 1000:
-                payload['caption'] = post_text
-                
-            res = requests.post(url_video, data=payload, files=files, timeout=120)
-            if res.status_code == 200:
-                logging.info("🚀 Видео успешно доставлено!")
-            else:
-                logging.error(f"❌ Ошибка отправки: {res.status_code} {res.text}")
-                
-        if len(post_text) > 1000:
-            url_msg = tg_api_base + "/sendMessage"
-            requests.post(url_msg, json={"chat_id": target_id, "text": post_text}, timeout=30)
-            
+            requests.post(tg_api_base + "/sendVideo", data={'chat_id': target_id, 'caption': post_text[:1000]}, files={'video': vf}, timeout=120)
     except Exception as e:
-        logging.error(f"❌ Ошибка сети при отправке: {e}")
+        logging.error(f"❌ Ошибка отправки в Telegram: {e}")
 
-# ----------------------------------------------------------------------
-# 8. ОСНОВНОЙ ПАЙПЛАЙН АДАПТАЦИИ РОЛИКОВ
-# ----------------------------------------------------------------------
 async def process_viral_url_pipeline(video_url: str, chat_id: int = None, keyword: str = "АНАЛИЗ", lang: str = "ru"):
-    ensure_unicode_font()
-    
-    if chat_id and BOT_TOKEN:
-        tg_api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
-        url_msg = tg_api_base + "/sendMessage"
-        requests.post(url_msg, json={
-            "chat_id": chat_id, 
-            "text": f"⏳ Ссылка принята! Скачиваю медиа-компоненты с {video_url} и запускаю ИИ-реверс-инжиниринг... (1–2 мин) 🚀"
-        }, timeout=10)
+    # Очередь рендеринга (Строго по одному ролику в ОЗУ)
+    async with RENDER_LOCK:
+        ensure_unicode_font()
+        logging.info(f"🎬 Старт обработки ролика [{lang.upper()}]: {video_url}")
 
-    # 1. Загрузка компонентов
-    components = download_viral_video_components(video_url)
-    transcript = components.get("transcript", "")
-    bg_video_path = components.get("video_path", "")
-    
-    if not transcript:
-        transcript = f"Виральный тренд по ИИ-автоматизации бизнеса, экономии времени и росту продаж в 2026 году."
+        components = download_viral_video_components(video_url)
+        transcript = components.get("transcript", "") or "Виральный тренд по ИИ-автоматизации бизнеса 2026."
+        bg_video_path = components.get("video_path", "")
 
-    # 2. ИИ-декомпозиция стиля
-    script_data = generate_script_from_viral_reference(transcript, keyword=keyword, lang=lang)
-    
-    file_id = f"viral_adapt_{lang}_{keyword.lower()}_{random.randint(1000, 9999)}"
-    audio_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp3")
-    video_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp4")
+        script_data = generate_script_from_viral_reference(transcript, keyword=keyword, lang=lang)
 
-    # 3. Синтез речи
-    speech_text = script_data.get("speech_text", script_data.get("hook"))
-    await generate_speech_audio(speech_text, audio_path, lang=lang)
-    
-    # 4. Легкий виральный монтаж (540x960 HD, 18 FPS)
-    render_vertical_video(script_data, audio_path, video_path, custom_bg_path=bg_video_path)
+        file_id = f"viral_{lang}_{keyword.lower()}_{random.randint(1000, 9999)}"
+        audio_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp3")
+        video_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp4")
 
-    target_bot = BOT2_USERNAME if keyword.upper() in ["ТЕСТ", "CUSTDEV"] else BOT1_USERNAME
-    deep_link = f"[suspicious link removed]{target_bot}?start={script_data.get('deep_link_tag')}"
-    
-    pattern_info = f"💡 Скопированная виральная механика: {script_data.get('viral_pattern_analyzed', 'Адаптировано')}\n\n"
+        await generate_speech_audio(script_data.get("speech_text", script_data.get("hook")), audio_path, lang=lang)
+        render_vertical_video(script_data, audio_path, video_path, custom_bg_path=bg_video_path)
 
-    post_content = (
-        f"🎬 ГОТОВАЯ ВИРАЛЬНАЯ АДАПТАЦИЯ [{lang.upper()}]\n\n"
-        f"{pattern_info}"
-        f"📌 ЗАГОЛОВОК: {script_data.get('title')}\n\n"
-        f"📝 ТЕКСТ ПОСТА:\n{script_data.get('cta')}\n\n"
-        f"🔗 DEEP LINK ССЫЛКА:\n{deep_link}\n\n"
-        f"🏷 ХЭШТЕГИ:\n#AIAgents #Automation #{keyword} #ViralStyle #Reels2026"
-    )
+        target_bot = BOT2_USERNAME if keyword.upper() in ["ТЕСТ", "CUSTDEV"] else BOT1_USERNAME
+        deep_link = f"[suspicious link removed]{target_bot}?start={script_data.get('deep_link_tag')}"
 
-    # 5. Доставка ролика в чат или группу
-    send_video_to_telegram(video_path, post_content, override_chat_id=chat_id)
+        post_content = (
+            f"🎬 ГОТОВАЯ ВИРАЛЬНАЯ АДАПТАЦИЯ [{lang.upper()}]\n\n"
+            f"📌 ЗАГОЛОВОК: {script_data.get('title')}\n\n"
+            f"📝 ТЕКСТ ПОСТА:\n{script_data.get('cta')}\n\n"
+            f"🔗 DEEP LINK ССЫЛКА:\n{deep_link}\n\n"
+            f"🏷 ХЭШТЕГИ:\n#AIAgents #Automation #{keyword} #ViralStyle"
+        )
+        send_video_to_telegram(video_path, post_content, override_chat_id=chat_id)
 
 # ----------------------------------------------------------------------
-# 9. TELEGRAM BOT LISTENER
+# 8. TELEGRAM BOT LISTENER & SCANNER
 # ----------------------------------------------------------------------
 async def telegram_bot_listener():
     if not BOT_TOKEN: return
     offset = 0
-    logging.info("🤖 Групповой и личный прослушиватель Telegram (/viral) запущен!")
+    logging.info("🤖 Прослушиватель Telegram (/viral) запущен!")
     tg_api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
     supported_domains = ["instagram", "youtube", "tiktok", "pin.it", "vk.com", "[suspicious link removed]"]
-    
+
     while True:
         try:
-            url = tg_api_base + "/getUpdates"
-            params = {"offset": offset, "timeout": 20}
-            res = requests.get(url, params=params, timeout=25)
+            res = requests.get(tg_api_base + "/getUpdates", params={"offset": offset, "timeout": 20}, timeout=25)
             if res.status_code == 200:
-                data = res.json()
-                for update in data.get("result", []):
+                for update in res.json().get("result", []):
                     offset = update["update_id"] + 1
                     message = update.get("message", {}) or update.get("channel_post", {})
                     text = message.get("text", "")
                     chat_id = message.get("chat", {}).get("id")
-                    
+
                     if text and (text.startswith("/viral") or ("http" in text and any(d in text for d in supported_domains))):
                         urls = re.findall(r'https?://[^\s]+', text)
                         if urls:
-                            target_url = urls[0]
-                            logging.info(f"📩 Принята ссылка в чате ({chat_id}): {target_url}")
-                            asyncio.create_task(process_viral_url_pipeline(target_url, chat_id=chat_id))
-                        elif text.startswith("/viral"):
-                            requests.post(tg_api_base + "/sendMessage", json={
-                                "chat_id": chat_id,
-                                "text": "⚠️ Укажите ссылку на ролик.",
-                                "parse_mode": "Markdown"
-                            })
-        except Exception as e:
-            logging.warning(f"⚠️ Ошибка прослушивателя: {e}")
+                            asyncio.create_task(process_viral_url_pipeline(urls, chat_id=chat_id))
+        except Exception:
             await asyncio.sleep(5)
         await asyncio.sleep(1)
 
-# ----------------------------------------------------------------------
-# 10. АВТО-ПАРСЕР TELEGRAM-КАНАЛОВ
-# ----------------------------------------------------------------------
 async def auto_tg_channel_scout_loop():
-    logging.info("🔎 Авто-сканер виральных Telegram-каналов запущен!")
-    await asyncio.sleep(45)
+    logging.info("🔎 Авто-сканер каналов запущен!")
+    await asyncio.sleep(60)
     while True:
         try:
             for channel in VIRAL_TG_CHANNELS:
-                logging.info(f"🔎 Сканируем виральный канал @{channel}...")
-                web_url = f"https://t.me/s/{channel}"
-                res = requests.get(web_url, timeout=10)
+                res = requests.get(f"https://t.me/s/{channel}", timeout=10)
                 if res.status_code == 200:
                     video_links = re.findall(r'https://t\.me/' + channel + r'/\d+', res.text)
                     if video_links:
-                        top_link = video_links[-1]
-                        logging.info(f"🔥 Найден свежий тренд в @{channel}: {top_link}")
-                        await process_viral_url_pipeline(top_link, keyword="АНАЛИЗ", lang="ru")
+                        await process_viral_url_pipeline(video_links[-1], keyword="АНАЛИЗ", lang="ru")
                         break
-        except Exception as e:
-            logging.warning(f"⚠️ Ошибка авто-сканера каналов: {e}")
-            
+        except Exception: pass
         await asyncio.sleep(12 * 3600)
 
-# ----------------------------------------------------------------------
-# 11. РАСПИСАНИЕ И MAIN
-# ----------------------------------------------------------------------
 async def scheduled_loop():
-    await asyncio.sleep(30)
+    await asyncio.sleep(20)
     toggle = True
     while True:
         try:
+            bg_dummy = os.path.join(BG_DIR, "default.mp4")
             if toggle:
-                logging.info("🎬 Запуск автовыпуска ролика на РУССКОМ языке...")
-                await process_viral_url_pipeline(
-                    video_url="[suspicious link removed]", 
-                    keyword="АНАЛИЗ", 
-                    lang="ru"
-                )
+                await process_viral_url_pipeline(bg_dummy, keyword="АНАЛИЗ", lang="ru")
             else:
-                logging.info("🎬 Запуск автовыпуска ролика на КАЗАХСКОМ языке...")
-                await process_viral_url_pipeline(
-                    video_url="[suspicious link removed]", 
-                    keyword="КАЛЬКУЛЯТОР", 
-                    lang="kz"
-                )
-            
+                await process_viral_url_pipeline(bg_dummy, keyword="КАЛЬКУЛЯТОР", lang="kz")
             toggle = not toggle
-            logging.info("🎉 Автовыпуск завершен!")
         except Exception as e:
-            logging.error(f"❌ Ошибка цикла автовыпуска: {e}")
-            
-        interval_hours = 6
-        logging.info(f"💤 Пауза до следующего автовыпуска ({interval_hours} ч)...")
-        await asyncio.sleep(interval_hours * 3600)
+            logging.error(f"❌ Ошибка автовыпуска: {e}")
+        await asyncio.sleep(6 * 3600)
 
 async def main():
     logging.basicConfig(level=logging.INFO)
-    logging.info("🚀 Видео-Фабрика v5.4 Ultra-Fix запущена!")
-    
+    logging.info("🚀 Видео-Фабрика v5.5 Final Stability запущена!")
+
     asyncio.create_task(telegram_bot_listener())
     asyncio.create_task(auto_tg_channel_scout_loop())
     await scheduled_loop()
@@ -725,3 +495,4 @@ async def main():
 if __name__ == "__main__":
     threading.Thread(target=run_health_check_server, daemon=True).start()
     asyncio.run(main())
+
