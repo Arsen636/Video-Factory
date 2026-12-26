@@ -210,7 +210,85 @@ def download_viral_video_components(video_url: str) -> dict:
         if download_via_cobalt(video_url, video_path):
             result_data["video_path"] = video_path
 
-    # 3. Резервный yt-dlp с гибким выбором форматов
+    # 3. МОДУЛЬ СКАЧИВАНИЯ (TELEGRAM DIRECT + COBALT API + YT-DLP FALLBACK)
+# ----------------------------------------------------------------------
+def download_tg_video_direct(post_url: str, output_path: str) -> bool:
+    """Прямое выкачивание видео из постов Telegram (t.me/s/...)"""
+    try:
+        clean_url = post_url.replace("t.me/", "t.me/s/")
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+        res = requests.get(clean_url, headers=headers, timeout=10)
+        if res.status_code == 200:
+            video_srcs = re.findall(r'<video[^>]+src="([^"]+)"', res.text)
+            if video_srcs:
+                video_download_url = video_srcs[-1]
+                if video_download_url.startswith("//"):
+                    video_download_url = "https:" + video_download_url
+                vr = requests.get(video_download_url, stream=True, timeout=60)
+                if vr.status_code == 200:
+                    with open(output_path, "wb") as f:
+                        for chunk in vr.iter_content(chunk_size=8192):
+                            f.write(chunk)
+                    logging.info("🚀 Видео из Telegram-поста успешно скачано напрямую!")
+                    return True
+    except Exception as e:
+        logging.warning(f"⚠️ Ошибка прямого скачивания из TG: {e}")
+    return False
+
+def download_via_cobalt(video_url: str, output_path: str) -> bool:
+    """Загрузка видеороликов через Cobalt API"""
+    cobalt_instances = [
+        "https://api.cobalt.tools/",
+        "https://co.wuk.sh/api/json"
+    ]
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    payload = {"url": video_url, "videoQuality": "720"}
+
+    for api_endpoint in cobalt_instances:
+        try:
+            res = requests.post(api_endpoint, json=payload, headers=headers, timeout=12)
+            if res.status_code == 200:
+                data = res.json()
+                download_link = data.get("url") or data.get("picker", [{}]).get("url")
+                if download_link:
+                    r_file = requests.get(download_link, stream=True, timeout=60)
+                    if r_file.status_code == 200:
+                        with open(output_path, "wb") as f:
+                            for chunk in r_file.iter_content(chunk_size=8192):
+                                f.write(chunk)
+                        logging.info("🚀 Видео успешно скачано через Cobalt API!")
+                        return True
+        except Exception: pass
+    return False
+
+def download_viral_video_components(video_url: str) -> dict:
+    """Универсальный сканер медиа-компонентов с поддержкой куки, субтитров и универсальных форматов"""
+    video_filename = f"viral_bg_{random.randint(1000, 9999)}.mp4"
+    audio_filename = f"viral_audio_{random.randint(1000, 9999)}.mp3"
+    
+    video_path = os.path.join(BG_DIR, video_filename)
+    audio_path = os.path.join(AUDIO_DIR, audio_filename)
+    
+    cookie_path = os.path.join(os.getcwd(), "cookies.txt")
+    if COOKIES_TEXT:
+        try:
+            with open(cookie_path, "w", encoding="utf-8") as f:
+                f.write(COOKIES_TEXT)
+        except Exception: pass
+
+    result_data = {"video_path": "", "audio_path": "", "transcript": "", "title": ""}
+
+    # 1. Попытка скачивания из Telegram
+    if "t.me/" in video_url:
+        if download_tg_video_direct(video_url, video_path):
+            result_data["video_path"] = video_path
+
+    # 2. Попытка скачивания через Cobalt API
+    if not result_data["video_path"] and video_url.startswith("http"):
+        if download_via_cobalt(video_url, video_path):
+            result_data["video_path"] = video_path
+
+    # 3. Резервный yt-dlp с гибким выбором форматов и полным извлечением субтитров
     if not result_data["video_path"]:
         target_target = video_url
         if "youtube" in video_url or not video_url.startswith("http"):
@@ -222,7 +300,7 @@ def download_viral_video_components(video_url: str) -> dict:
         ]
         
         ydl_opts = {
-            'format': 'bestvideo[height<=1080]+bestaudio/best/b',
+            'format': 'best[ext=mp4]/bestvideo+bestaudio/best',
             'outtmpl': video_path,
             'writesubtitles': True,
             'writeautomaticsub': True,
@@ -246,16 +324,17 @@ def download_viral_video_components(video_url: str) -> dict:
             time.sleep(random.uniform(1.0, 2.0))
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(target_target, download=True)
-                if 'entries' in info and len(info['entries']) > 0:
+                if info and 'entries' in info and len(info['entries']) > 0:
                     info = info['entries'][0]
 
                 result_data["video_path"] = video_path
-                if info.get('title'):
+                if info and info.get('title'):
                     result_data["title"] = info['title']
                     result_data["transcript"] += info['title'] + ". "
-                if info.get('description'):
+                if info and info.get('description'):
                     result_data["transcript"] += info['description'] + " "
                     
+                # Чтение и очистка файлов субтитров (.vtt / .srt)
                 sub_files = [f for f in os.listdir(BG_DIR) if f.endswith(('.vtt', '.srt'))]
                 for sub_f in sub_files:
                     sub_p = os.path.join(BG_DIR, sub_f)
