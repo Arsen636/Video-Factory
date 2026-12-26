@@ -39,11 +39,9 @@ BOT2_USERNAME = os.getenv("BOT2_USERNAME", "Custdev_research_bot")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 
-# Переменные для обхода блокировок
 PROXY_URL = os.getenv("PROXY_URL", "")
 COOKIES_TEXT = os.getenv("YOUTUBE_COOKIES", "")
 
-# Публичные Telegram-каналы для фонового сканирования
 VIRAL_TG_CHANNELS = [
     "ai_news_kazakhstan",
     "startup_ideas_ai",
@@ -183,7 +181,7 @@ def download_via_cobalt(video_url: str, output_path: str) -> bool:
     return False
 
 def download_viral_video_components(video_url: str) -> dict:
-    """Универсальный сканер медиа-компонентов с безопасным yt-dlp и чтением субтитров"""
+    """Универсальный сканер медиа-компонентов с безопасной работой yt-dlp"""
     video_filename = f"viral_bg_{random.randint(1000, 9999)}.mp4"
     audio_filename = f"viral_audio_{random.randint(1000, 9999)}.mp3"
     
@@ -209,11 +207,11 @@ def download_viral_video_components(video_url: str) -> dict:
         if download_via_cobalt(video_url, video_path):
             result_data["video_path"] = video_path
 
-    # 3. Резервный yt-dlp (Безопасный формат 'best/bestvideo+bestaudio' и ytsearch1)
+    # 3. Резервный yt-dlp (Формат 'b/best/bestvideo+bestaudio', точная индексация [0])
     if not result_data["video_path"]:
         target_target = video_url
         if "youtube" in video_url or not video_url.startswith("http"):
-            target_target = "ytsearch1:ИИ агенты автоматизация бизнеса shorts"
+            target_target = "ytsearch1:нейросети автоматизация бизнеса"
 
         user_agents = [
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -221,7 +219,7 @@ def download_viral_video_components(video_url: str) -> dict:
         ]
         
         ydl_opts = {
-            'format': 'best/bestvideo+bestaudio',
+            'format': 'b/best/bestvideo+bestaudio',
             'outtmpl': video_path,
             'writesubtitles': True,
             'writeautomaticsub': True,
@@ -248,12 +246,13 @@ def download_viral_video_components(video_url: str) -> dict:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(target_target, download=True)
                 
-                # Корректное извлечение при результатах поиска
                 single_info = info
                 if info and isinstance(info, dict) and 'entries' in info and len(info['entries']) > 0:
-                    single_info = info['entries'][0]
+                    single_info = info['entries'][0] # ТОЧНЫЙ ВЫБОР ПЕРВОГО ЭЛЕМЕНТА
 
-                result_data["video_path"] = video_path
+                if os.path.exists(video_path) and os.path.getsize(video_path) > 0:
+                    result_data["video_path"] = video_path
+
                 if single_info and isinstance(single_info, dict):
                     if single_info.get('title'):
                         result_data["title"] = single_info['title']
@@ -360,7 +359,8 @@ def generate_script_from_viral_reference(viral_transcript: str, keyword="АНА�
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"]["message"]["content"]
+            # ИСПРАВЛЕНИЕ: Точный доступ к первому элементу списка ["choices"][0]
+            content = res.json()["choices"][0]["message"]["content"]
             content = content.replace("```json", "").replace("```", "").strip()
             data = json.loads(content)
             if "speech_text" in data:
@@ -401,7 +401,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         logging.error(f"❌ Ошибка gTTS: {e}")
 
 # ----------------------------------------------------------------------
-# 6. ОПТИМИЗИРОВАННЫЙ МОНТАЖ (540x960 9:16, 18 FPS, СТРОГИЙ CLEANUP)
+# 6. ОПТИМИЗИРОВАННЫЙ МОНТАЖ (540x960 9:16, 18 FPS, RAM-SAFE)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str, custom_bg_path: str = None) -> str:
     if not MOVIEPY_AVAILABLE: return ""
@@ -515,7 +515,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             logger=None
         )
     finally:
-        # Гарантированная очистка ресурсов из ОЗУ
+        # Гарантированное высвобождение оперативной памяти
         try:
             if 'audio_clip' in locals() and audio_clip: audio_clip.close()
             if 'final_video' in locals() and final_video: final_video.close()
@@ -539,7 +539,7 @@ def send_video_to_telegram(video_path: str, post_text: str, override_chat_id: in
     if not target_id:
         digits_list = re.findall(r'-?\d+', str(ADMIN_CHAT_ID))
         if not digits_list: return
-        target_id = int(digits_list[0])
+        target_id = int(digits_list)
     
     tg_api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
     url_video = tg_api_base + "/sendVideo"
@@ -602,7 +602,7 @@ async def process_viral_url_pipeline(video_url: str, chat_id: int = None, keywor
     render_vertical_video(script_data, audio_path, video_path, custom_bg_path=bg_video_path)
 
     target_bot = BOT2_USERNAME if keyword.upper() in ["ТЕСТ", "CUSTDEV"] else BOT1_USERNAME
-    deep_link = f"https://t.me/{target_bot}?start={script_data.get('deep_link_tag')}"
+    deep_link = f"[suspicious link removed]{target_bot}?start={script_data.get('deep_link_tag')}"
     
     pattern_info = f"💡 Скопированная виральная механика: {script_data.get('viral_pattern_analyzed', 'Адаптировано')}\n\n"
 
@@ -626,7 +626,7 @@ async def telegram_bot_listener():
     offset = 0
     logging.info("🤖 Групповой и личный прослушиватель Telegram (/viral) запущен!")
     tg_api_base = f"https://api.telegram.org/bot{BOT_TOKEN}"
-    supported_domains = ["instagram", "youtube", "tiktok", "pin.it", "vk.com", "t.me"]
+    supported_domains = ["instagram", "youtube", "tiktok", "pin.it", "vk.com", "[suspicious link removed]"]
     
     while True:
         try:
@@ -663,7 +663,7 @@ async def telegram_bot_listener():
 # ----------------------------------------------------------------------
 async def auto_tg_channel_scout_loop():
     logging.info("🔎 Авто-сканер виральных Telegram-каналов запущен!")
-    await asyncio.sleep(45)  # Задержка при старте контейнера
+    await asyncio.sleep(45)
     while True:
         try:
             for channel in VIRAL_TG_CHANNELS:
@@ -683,10 +683,9 @@ async def auto_tg_channel_scout_loop():
         await asyncio.sleep(12 * 3600)
 
 # ----------------------------------------------------------------------
-# 11. РАСПИСАНИЕ И MAIN (С ЗАЩИТОЙ ОТ BOOT-LOOP)
+# 11. РАСПИСАНИЕ И MAIN
 # ----------------------------------------------------------------------
 async def scheduled_loop():
-    # Задержка 30 секунд при старте: дает серверу пройти Health-Check
     await asyncio.sleep(30)
     toggle = True
     while True:
@@ -694,14 +693,14 @@ async def scheduled_loop():
             if toggle:
                 logging.info("🎬 Запуск автовыпуска ролика на РУССКОМ языке...")
                 await process_viral_url_pipeline(
-                    video_url="ytsearch1:ИИ агенты автоматизация бизнеса shorts", 
+                    video_url="[suspicious link removed]", 
                     keyword="АНАЛИЗ", 
                     lang="ru"
                 )
             else:
                 logging.info("🎬 Запуск автовыпуска ролика на КАЗАХСКОМ языке...")
                 await process_viral_url_pipeline(
-                    video_url="ytsearch1:ИИ автоматизация 2026 shorts", 
+                    video_url="[suspicious link removed]", 
                     keyword="КАЛЬКУЛЯТОР", 
                     lang="kz"
                 )
@@ -717,7 +716,7 @@ async def scheduled_loop():
 
 async def main():
     logging.basicConfig(level=logging.INFO)
-    logging.info("🚀 Видео-Фабрика v5.3 Fixed & RAM-Safe запущена!")
+    logging.info("🚀 Видео-Фабрика v5.4 Ultra-Fix запущена!")
     
     asyncio.create_task(telegram_bot_listener())
     asyncio.create_task(auto_tg_channel_scout_loop())
