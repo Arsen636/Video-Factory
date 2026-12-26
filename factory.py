@@ -40,9 +40,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 ADMIN_CHAT_ID = os.getenv("ADMIN_CHAT_ID", "")
 
 # Опциональный прокси для защиты от блокировок IP
-PROXY_URL = os.getenv("PROXY_URL", "")  # Пример: "http://user:pass@proxy.example.com:8080"
+PROXY_URL = os.getenv("PROXY_URL", "")
 
-# Публичные Telegram-каналы для авто-поиска виралок
+# Список виральных каналов Telegram для автоматического сканирования
 VIRAL_TG_CHANNELS = [
     "ai_news_kazakhstan",
     "startup_ideas_ai",
@@ -72,26 +72,20 @@ def ensure_unicode_font():
             logging.warning(f"⚠️ Ошибка скачивания шрифта: {e}")
 
 def fix_speech_phonetics(text: str) -> str:
-    """Расстановка правильных ударений для диктора"""
+    """Очистка текста от мусорных знаков и некорректных Unicode-ударений"""
+    clean_text = text.replace('\u0301', '')
     replacements = {
-        "таргете": "та́ргете",
-        "таргет": "та́ргет",
-        "смотрите": "смотри́те",
-        "нейросети": "нейросе́ти",
-        "нейросеть": "нейросе́ть",
-        "лендинг": "ле́ндинг",
-        "лендинга": "ле́ндинга",
-        "цену": "це́ну",
-        "доступ": "до́ступ",
-        "лидов": "лидо́в",
-        "лидами": "лида́ми",
-        "роботов": "ро́ботов",
-        "маркетинг": "ма́ркетинг"
+        "лидо́в": "лидов",
+        "лида́ми": "лидами",
+        "та́ргете": "таргете",
+        "та́ргет": "таргет",
+        "нейросе́ти": "нейросети",
+        "ле́ндинг": "лендинг"
     }
     for word, fixed in replacements.items():
         pattern = re.compile(re.escape(word), re.IGNORECASE)
-        text = pattern.sub(fixed, text)
-    return text
+        clean_text = pattern.sub(fixed, clean_text)
+    return clean_text
 
 def format_caption_text(text: str, max_width: int = 22) -> str:
     """Форматирование текста с переносом по словам и защитным отступом"""
@@ -128,12 +122,12 @@ def run_health_check_server():
         logging.error(f"❌ Ошибка Health-check сервера: {e}")
 
 # ----------------------------------------------------------------------
-# 3. МОДУЛЬ СКАЧИВАНИЯ ВИДЕО, СУБТИТРОВ И МУЗЫКИ (С ЗАЩИТОЙ ОТ БАНА IP)
+# 3. МОДУЛЬ СКАЧИВАНИЯ С ДИНАМИЧЕСКИМ ПОИСКОМ (YOUTUBE / REELS / TIKTOK / VK / TG)
 # ----------------------------------------------------------------------
 def download_viral_video_components(video_url: str) -> dict:
     """
     Скачивает ролик (.mp4), аудиодорожку (.mp3) и субтитры.
-    Защищён от бана IP ротацией User-Agent и прокси.
+    Поддерживает прямые ссылки и динамический поиск ytsearch.
     """
     video_filename = f"viral_bg_{random.randint(1000, 9999)}.mp4"
     audio_filename = f"viral_audio_{random.randint(1000, 9999)}.mp3"
@@ -147,6 +141,10 @@ def download_viral_video_components(video_url: str) -> dict:
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1"
     ]
     
+    target_target = video_url
+    if "youtube.com/shorts/trending" in video_url or not video_url.startswith("http"):
+        target_target = "ytsearch3:ИИ агенты автоматизация бизнеса shorts"
+
     ydl_opts = {
         'format': 'mp4[height<=1080]/best',
         'outtmpl': video_path,
@@ -171,11 +169,15 @@ def download_viral_video_components(video_url: str) -> dict:
     }
     
     try:
-        logging.info(f"📥 Безопасное скачивание компонентов: {video_url}...")
-        time.sleep(random.uniform(1.0, 3.0)) # Пауза против блокировок
+        logging.info(f"📥 Скачивание компонентов с {target_target}...")
+        time.sleep(random.uniform(1.0, 2.0))
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(video_url, download=True)
+            info = ydl.extract_info(target_target, download=True)
+            
+            if 'entries' in info and len(info['entries']) > 0:
+                info = info['entries'][0]
+
             result_data["video_path"] = video_path
             
             if info.get('title'):
@@ -211,16 +213,36 @@ def download_viral_video_components(video_url: str) -> dict:
             except Exception as e:
                 logging.warning(f"⚠️ Извлечение аудио из оригинала пропущено: {e}")
 
-        logging.info(f"✅ Скачивание завершено! Извлечено {len(result_data['transcript'])} символов текста.")
+        logging.info(f"✅ Успешно скачано! Извлечено {len(result_data['transcript'])} символов текста.")
         return result_data
         
     except Exception as e:
-        logging.error(f"❌ Ошибка yt-dlp при скачивании {video_url}: {e}")
+        logging.error(f"❌ Ошибка yt-dlp при скачивании {target_target}: {e}")
         return result_data
 
 # ----------------------------------------------------------------------
-# 4. РЕВЕРС-ИНЖИНИРИНГ И ИИ-ГЕНЕРАЦИЯ СЦЕНАРИЕВ
+# 4. РЕВЕРС-ИНЖИНИРИНГ И ИИ-ГЕНЕРАЦИЯ СЦЕНАРИЕВ (ИСПРАВЛЕН ИНДЕКС choices[0])
 # ----------------------------------------------------------------------
+def fetch_top_trending_topic(niche_keyword="ИИ бизнес автоматизация") -> str:
+    fallback_trends = [
+        "Как ИИ-агенты заменяют отдел продаж в 2026 году",
+        "Автоматизация клиентского сервиса через ИИ-ботов",
+        "Экономия 95% бюджета на маркетинге с помощью ИИ",
+        "Как за 2 минуты проверить спрос на стартап без кода"
+    ]
+    try:
+        from pytrends.request import TrendReq
+        pytrend = TrendReq(hl='ru-RU', tz=360, timeout=(5, 10))
+        suggestions = pytrend.suggestions(keyword=niche_keyword)
+        if suggestions and isinstance(suggestions, list) and len(suggestions) > 0:
+            top_item = suggestions[0]
+            if isinstance(top_item, dict) and 'title' in top_item:
+                return f"{top_item['title']} в бизнесе"
+    except Exception as e:
+        logging.warning(f"Trend Scout Notice: {e}")
+    
+    return random.choice(fallback_trends)
+
 PROMPT_REVERSE_ENGINEER = """
 Ты — топовый вирусолог Reels, Shorts и TikTok.
 Перед тобой транскрипт и название УСПЕШНОГО ВИРАЛЬНОГО РОЛИКА:
@@ -259,7 +281,7 @@ def generate_script_from_viral_reference(viral_transcript: str, keyword="АНА�
         "hook": "Вот как ИИ-агенты заменяют 90% рутины!",
         "body": ["1. Авто-квалификация клиентов", "2. Ответы 24/7 без задержек", "3. Полная интеграция с CRM"],
         "cta": f"Переходи по ссылке на бота и напиши слово {keyword}!",
-        "speech_text": f"Вот как ИИ-агенты заменяют 90% рутины! Ответы клиентам 24 на 7 и авто-квалификация лидо́в. Переходи по ссылке на бота и напиши слово {keyword}!",
+        "speech_text": f"Вот как ИИ-агенты заменяют 90% рутины! Ответы клиентам 24 на 7 и авто-квалификация лидов. Переходи по ссылке на бота и напиши слово {keyword}!",
         "keyword": keyword,
         "deep_link_tag": f"reels_{keyword.lower()}_viral"
     }
@@ -283,7 +305,7 @@ def generate_script_from_viral_reference(viral_transcript: str, keyword="АНА�
     try:
         res = requests.post(GROQ_URL, json=payload, headers=headers, timeout=30)
         if res.status_code == 200:
-            content = res.json()["choices"]["message"]["content"]
+            content = res.json()["choices"][0]["message"]["content"] # ИСПРАВЛЕНО: индекс [0]
             content = content.replace("```json", "").replace("```", "").strip()
             data = json.loads(content)
             if "speech_text" in data:
@@ -324,7 +346,7 @@ async def generate_speech_audio(text: str, output_audio_path: str, lang="ru"):
         logging.error(f"❌ Ошибка gTTS: {e}")
 
 # ----------------------------------------------------------------------
-# 6. ВИРАЛЬНЫЙ ТИКТОК-СТАТУС МОНТАЖ (720x1280 HD)
+# 6. ВИРАЛЬНЫЙ ТИКТОК-СТАЙЛ МОНТАЖ (720x1280 HD)
 # ----------------------------------------------------------------------
 def render_vertical_video(script_data: dict, audio_file: str, output_video_path: str, custom_bg_path: str = None) -> str:
     if not MOVIEPY_AVAILABLE: return ""
@@ -370,7 +392,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
     clips = [bg_clip]
     font_to_use = FONT_PATH if os.path.exists(FONT_PATH) else None
 
-    # 1. ТИКТОК-СТАЙЛ ХУК (Ярко-жёлтая плашка с черным текстом)
+    # 1. ТИКТОК-СТАЙЛ ХУК
     try:
         hook_text = format_caption_text(hook_raw, max_width=20)
         hook_clip = TextClip(
@@ -378,14 +400,14 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             font=font_to_use, 
             font_size=36, 
             color='black', 
-            bg_color='#FACC15', # Виральный ярко-желтый цвет TikTok
+            bg_color='#FACC15', 
             size=(620, None), 
             method='caption'
         ).with_position(('center', 240)).with_duration(dur_hook)
         clips.append(hook_clip)
     except Exception as e: logging.error(f"Ошибка плашки 1: {e}")
 
-    # 2. ОСНОВНЫЕ ТЕЗИСЫ (Контрастная премиум-плашка)
+    # 2. ОСНОВНЫЕ ТЕЗИСЫ
     try:
         body_formatted = [format_caption_text(f"🔥 {item}", max_width=22) for item in body_list]
         body_text = "\n\n".join(body_formatted)
@@ -401,7 +423,7 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
         clips.append(body_clip)
     except Exception as e: logging.error(f"Ошибка плашки 2: {e}")
 
-    # 3. СВЕТЯЩИЙСЯ CTA (Неоново-голубая плашка)
+    # 3. СВЕТЯЩИЙСЯ CTA
     try:
         cta_text = format_caption_text(cta_raw, max_width=20)
         cta_clip = TextClip(
@@ -409,14 +431,14 @@ def render_vertical_video(script_data: dict, audio_file: str, output_video_path:
             font=font_to_use, 
             font_size=32, 
             color='black', 
-            bg_color='#38BDF8', # Неоновый сине-голубой цвет
+            bg_color='#38BDF8', 
             size=(620, None), 
             method='caption'
         ).with_position(('center', 840)).with_start(dur_hook + dur_body).with_duration(dur_cta)
         clips.append(cta_clip)
     except Exception as e: logging.error(f"Ошибка плашки 3: {e}")
 
-    # 4. Индикатор прогресса видео
+    # 4. Прогресс-бар
     try:
         progress_bar = ColorClip(size=(width, 12), color=(56, 189, 248), duration=total_dur).with_position(('left', 'bottom'))
         clips.append(progress_bar)
@@ -492,7 +514,7 @@ async def process_viral_url_pipeline(video_url: str, chat_id: int = None, keywor
             "text": f"⏳ Ссылка принята! Скачиваю медиа-компоненты с {video_url} и запускаю ИИ-реверс-инжиниринг... (1–2 мин) 🚀"
         }, timeout=10)
 
-    # 1. Загрузка компонентов с защитой от бана IP
+    # 1. Загрузка компонентов с защитой от бана IP и поддержкой поиска
     components = download_viral_video_components(video_url)
     transcript = components.get("transcript", "")
     bg_video_path = components.get("video_path", "")
@@ -500,14 +522,14 @@ async def process_viral_url_pipeline(video_url: str, chat_id: int = None, keywor
     if not transcript:
         transcript = f"Виральный тренд по ИИ-автоматизации бизнеса, экономии времени и росту продаж в 2026 году."
 
-    # 2. ИИ-анализ и декомпозиция стиля
+    # 2. ИИ-анализ и декомпозиция стиля (Исправлено обращения choices[0])
     script_data = generate_script_from_viral_reference(transcript, keyword=keyword, lang=lang)
     
     file_id = f"viral_adapt_{lang}_{keyword.lower()}_{random.randint(1000, 9999)}"
     audio_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp3")
     video_path = os.path.join(OUTPUT_DIR, f"{file_id}.mp4")
 
-    # 3. Синтез речи
+    # 3. Очистка и синтез речи
     speech_text = script_data.get("speech_text", script_data.get("hook"))
     await generate_speech_audio(speech_text, audio_path, lang=lang)
     
@@ -535,7 +557,6 @@ async def process_viral_url_pipeline(video_url: str, chat_id: int = None, keywor
 # 9. TELEGRAM BOT LISTENER (ПОДДЕРЖКА ЛИЧКЕ И ГРУППОВЫХ ЧАТОВ)
 # ----------------------------------------------------------------------
 async def telegram_bot_listener():
-    """Фоновый прослушиватель сообщений (ЛС, Группы, Супергруппы)"""
     if not BOT_TOKEN: return
     offset = 0
     logging.info("🤖 Групповой и личный прослушиватель Telegram (/viral) запущен!")
@@ -555,7 +576,7 @@ async def telegram_bot_listener():
                     if text and (text.startswith("/viral") or ("http" in text and any(d in text for d in ["instagram.com", "youtube.com", "tiktok.com", "vt.tiktok", "[suspicious link removed]", "pin.it", "vk.com"]))):
                         urls = re.findall(r'https?://[^\s]+', text)
                         if urls:
-                            target_url = urls
+                            target_url = urls[0]
                             logging.info(f"📩 Принята ссылка в чате ({chat_id}): {target_url}")
                             asyncio.create_task(process_viral_url_pipeline(target_url, chat_id=chat_id))
                         elif text.startswith("/viral"):
@@ -573,7 +594,6 @@ async def telegram_bot_listener():
 # 10. АВТО-ПАРСЕР ВИРАЛЬНЫХ TELEGRAM-КАНАЛОВ
 # ----------------------------------------------------------------------
 async def auto_tg_channel_scout_loop():
-    """Сканер публичных Telegram-каналов на предмет залетевших видео"""
     logging.info("🔎 Авто-сканер виральных Telegram-каналов запущен!")
     while True:
         try:
@@ -603,14 +623,14 @@ async def scheduled_loop():
             if toggle:
                 logging.info("🎬 Запуск автовыпуска ролика на РУССКОМ языке...")
                 await process_viral_url_pipeline(
-                    video_url="https://www.youtube.com/shorts/trending", 
+                    video_url="ytsearch3:ИИ агенты автоматизация бизнеса shorts", 
                     keyword="АНАЛИЗ", 
                     lang="ru"
                 )
             else:
                 logging.info("🎬 Запуск автовыпуска ролика на КАЗАХСКОМ языке...")
                 await process_viral_url_pipeline(
-                    video_url="https://www.youtube.com/shorts/trending", 
+                    video_url="ytsearch3:ИИ автоматизация 2026 shorts", 
                     keyword="КАЛЬКУЛЯТОР", 
                     lang="kz"
                 )
@@ -626,7 +646,7 @@ async def scheduled_loop():
 
 async def main():
     logging.basicConfig(level=logging.INFO)
-    logging.info("🚀 Видео-Фабрика v4.0 Pro запущена!")
+    logging.info("🚀 Видео-Фабрика v4.1 Fix запущена!")
     
     asyncio.create_task(telegram_bot_listener())
     asyncio.create_task(auto_tg_channel_scout_loop())
