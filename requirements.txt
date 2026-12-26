@@ -1,5 +1,6 @@
+yt-dlp
+moviepy
+edge-tts
+gTTS
 requests
 pytrends
-edge-tts
-gtts
-moviepy
